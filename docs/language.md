@@ -29,6 +29,35 @@ are emitted, only when the input stream promises that no earlier events remain (
 section 6.3). How those promises are produced is configured through the stream's ingest settings
 (section 6.4), not written in SQL.
 
+### 1.1 Ticks
+
+Event times are plain `long` values. A **tick** is one step of that scale: the difference between
+`5` and `6`. What a tick means in real time is declared when the stream is registered, as its
+**tick unit** (for example one millisecond). The declaration is required and has no default,
+because a wrong guess would not fail; it would silently give windows of the wrong size.
+
+- **The unit must match the producer.** Leat cannot tell from a number what it counts. If a
+  producer writes seconds and the stream is registered as milliseconds, queries run and give wrong
+  results.
+- **The unit is used only to convert durations.** `10s` becomes 10 ticks on a one-second stream
+  and 10000 ticks on a one-millisecond stream. Ordering, comparison, joins, and watermarks work on
+  the raw numbers.
+- **Zero is the producer's zero.** Windows are aligned to the value `0`. Most sources count from
+  1970-01-01 UTC, so a `1d` window then aligns to UTC days. A source with a different zero gets
+  windows aligned to that zero.
+- **Leat has no clock of its own.** Time moves only through event values and watermarks. If no
+  events and no watermarks arrive, time stands still, which is why live and replayed input give
+  identical results.
+
+Common conventions:
+
+| Source | Value means |
+|---|---|
+| Java `System.currentTimeMillis()`, `Instant.toEpochMilli()`, JavaScript `Date.now()` | milliseconds since 1970 |
+| Kafka record timestamp (create time or log-append time) | milliseconds since 1970 |
+| Unix `time()`, many database `UNIX_TIMESTAMP()` functions | seconds since 1970 |
+| Python `time.time_ns()`, Go `UnixNano()` | nanoseconds since 1970 |
+
 ## 2. Examples
 
 All examples use these streams, with a tick unit of one second so the numbers stay small. Both
