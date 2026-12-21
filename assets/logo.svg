@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Leat logo: three flowing lines">
+  <rect width="256" height="256" rx="56" fill="#0F4C5C"/>
+  <g fill="none" stroke-linecap="round" stroke-width="14">
+    <path d="M44 84 q21 -24 42 0 t42 0 t42 0 t42 0" stroke="#5FD0E0"/>
+    <path d="M44 128 q21 -24 42 0 t42 0 t42 0 t42 0" stroke="#A8E6EF"/>
+    <path d="M44 172 q21 -24 42 0 t42 0 t42 0 t42 0" stroke="#E8F6F8"/>
+  </g>
+</svg>

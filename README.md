@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.svg" alt="Leat logo" width="128" height="128">
+</p>
+
 # Leat
 
 A temporal, columnar stream processing library for Java, based on the design of
