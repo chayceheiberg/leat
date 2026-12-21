@@ -84,6 +84,22 @@ class BitVectorTest {
     }
 
     @Test
+    void copyFromMakesBitsEqualAndRejectsDifferentCapacity() {
+        BitVector source = new BitVector(70);
+        source.set(3);
+        source.set(69);
+        BitVector target = new BitVector(70);
+        target.set(10);
+
+        target.copyFrom(source);
+
+        assertTrue(target.get(3));
+        assertTrue(target.get(69));
+        assertFalse(target.get(10));
+        assertThrows(IllegalArgumentException.class, () -> target.copyFrom(new BitVector(71)));
+    }
+
+    @Test
     void rejectsOutOfRangeIndexes() {
         BitVector v = new BitVector(10);
         assertThrows(IndexOutOfBoundsException.class, () -> v.get(10));

@@ -100,6 +100,25 @@ class BatchTest {
     }
 
     @Test
+    void copyTimesAndFilterFromCopiesRowsButNotPayload() {
+        Batch source = Batch.create(schema(), 4);
+        int row = source.add(EventKind.INTERVAL, 7, 9);
+        source.doubleColumn(0).values()[row] = 1.5;
+        source.filtered().set(row);
+        Batch target = Batch.create(Schema.builder().addInt("other").build(), 4);
+
+        target.copyTimesAndFilterFrom(source);
+
+        assertEquals(1, target.count());
+        assertEquals(7, target.syncTimes()[0]);
+        assertEquals(9, target.otherTimes()[0]);
+        assertEquals(EventKind.INTERVAL, target.kind(0));
+        assertFalse(target.isLive(0));
+        assertThrows(IllegalArgumentException.class,
+                () -> target.copyTimesAndFilterFrom(Batch.create(schema(), 8)));
+    }
+
+    @Test
     void rejectsNonPositiveCapacity() {
         assertThrows(IllegalArgumentException.class, () -> Batch.create(schema(), 0));
     }
