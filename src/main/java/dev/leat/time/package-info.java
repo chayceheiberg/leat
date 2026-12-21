@@ -14,5 +14,5 @@
  * limitations under the License.
  */
 
-/** The temporal event model: validity intervals, event kinds, and punctuations. */
+/** The temporal event model: validity intervals, event kinds, and watermarks. */
 package dev.leat.time;

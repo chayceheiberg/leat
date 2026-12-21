@@ -69,7 +69,7 @@ class BatchTest {
         b.add(EventKind.INTERVAL, 10, 20);
         b.add(EventKind.START, 10, Validity.FOREVER);
         b.add(EventKind.END, 20, 10);
-        b.add(EventKind.PUNCTUATION, 30, 0);
+        b.add(EventKind.WATERMARK, 30, 0);
         assertEquals(new Validity(10, 20), b.validity(0));
         assertEquals(Validity.openEnded(10), b.validity(1));
         assertEquals(new Validity(10, 20), b.validity(2));

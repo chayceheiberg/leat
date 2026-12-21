@@ -33,7 +33,7 @@ import dev.leat.time.Validity;
  *   <li>{@code INTERVAL}: sync time is the start, other time is the end.
  *   <li>{@code START}: sync time is the start; other time is {@link Validity#FOREVER}.
  *   <li>{@code END}: sync time is the end; other time is the original start.
- *   <li>{@code PUNCTUATION}: sync time is the promised time; other time is unused.
+ *   <li>{@code WATERMARK}: sync time is the promised time; other time is unused.
  * </ul>
  */
 public final class Batch {
@@ -180,14 +180,14 @@ public final class Batch {
     /**
      * Returns the validity interval of {@code row}, for tests and debugging.
      *
-     * @throws IllegalStateException if the row is a punctuation, which has no validity
+     * @throws IllegalStateException if the row is a watermark, which has no validity
      */
     public Validity validity(int row) {
         return switch (kind(row)) {
             case INTERVAL -> new Validity(syncTime[row], otherTime[row]);
             case START -> Validity.openEnded(syncTime[row]);
             case END -> new Validity(otherTime[row], syncTime[row]);
-            case PUNCTUATION -> throw new IllegalStateException("row " + row + " is a punctuation");
+            case WATERMARK -> throw new IllegalStateException("row " + row + " is a watermark");
         };
     }
 

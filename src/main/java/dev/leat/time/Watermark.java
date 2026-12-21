@@ -18,20 +18,23 @@ package dev.leat.time;
 /**
  * A promise that no later event will have a sync time earlier than {@code time}.
  *
- * <p>Operators use punctuations to know when results up to {@code time} are final, so they can
+ * <p>Operators use watermarks to know when results up to {@code time} are final, so they can
  * emit output and release state.
+ *
+ * <p>In a batch, a watermark is an ordinary row of kind {@link EventKind#WATERMARK} with no
+ * payload, so it flows through the same pipeline as events. This record is its standalone form.
  *
  * @param time the sync time up to which the stream is complete
  */
-public record Punctuation(long time) {
+public record Watermark(long time) {
 
     /** Returns true if an event with the given sync time would break this promise. */
     public boolean isViolatedBy(long syncTime) {
         return syncTime < time;
     }
 
-    /** Returns the stronger of this and another punctuation. */
-    public Punctuation max(Punctuation other) {
+    /** Returns the stronger of this and another watermark. */
+    public Watermark max(Watermark other) {
         return time >= other.time ? this : other;
     }
 }

@@ -21,7 +21,7 @@ event-time column has type `TIMESTAMP`.
 (see section 6).
 
 **Completeness.** A query never guesses that time has passed. Windows close, and results for them
-are emitted, only when the input stream promises that no earlier events remain (a punctuation, see
+are emitted, only when the input stream promises that no earlier events remain (a watermark, see
 section 6.3). How those promises are produced is configured on the stream, not written in SQL.
 
 ## 2. Examples
@@ -58,7 +58,7 @@ FROM trades
 GROUP BY symbol, TUMBLE(10s)
 ```
 
-Input events at ts = 1 (A), 3 (A), 4 (B), 11 (A), followed by a punctuation at 20.
+Input events at ts = 1 (A), 3 (A), 4 (B), 11 (A), followed by a watermark at 20.
 
 | symbol | n | window_start | window_end |
 |---|---|---|---|
@@ -78,7 +78,7 @@ GROUP BY HOP(10s, 5s)
 ```
 
 `HOP(size, slide)`. Windows start at every multiple of the slide. An event belongs to every window
-that contains its time. Input events at ts = 6, 8, 12, then a punctuation at 30.
+that contains its time. Input events at ts = 6, 8, 12, then a watermark at 30.
 
 | n | window_start |
 |---|---|
@@ -98,7 +98,7 @@ GROUP BY symbol, SESSION(5s)
 ```
 
 A session continues while each event arrives within the gap of the previous one. It ends one gap
-after its last event. Input for symbol A at ts = 1, 3, 4, 20, 22, then a punctuation at 40.
+after its last event. Input for symbol A at ts = 1, 3, 4, 20, 22, then a watermark at 40.
 
 | symbol | n | window_start | window_end |
 |---|---|---|---|
@@ -281,14 +281,14 @@ select list. They are not available in `WHERE`, because windows are assigned aft
 - **Unwindowed:** immediately.
 - **Windowed:** when the stream has promised that all events before `window_end` have arrived
   (for a session window, before `window_end`, the last event plus the gap). The promise is a
-  punctuation; see the engine design. A window that never receives such a promise is never
+  watermark; see the engine design. A window that never receives such a promise is never
   emitted. A window with no events is never emitted.
 - **Order:** output rows are in non-decreasing event-time order. Within one event time, order is
   unspecified.
 
 ### 6.4 Late events
 
-An event that arrives after a punctuation has already passed its time is **late**. Late events are
+An event that arrives after a watermark has already passed its time is **late**. Late events are
 not part of any result. What happens to them (dropped and counted, sent to a side output, or an
 error) is a property of the input stream's configuration and is not expressed in SQL.
 

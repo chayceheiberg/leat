@@ -60,11 +60,11 @@ class TimeModelTest {
     }
 
     @Test
-    void punctuationDetectsLateEvents() {
-        Punctuation p = new Punctuation(100);
+    void watermarkDetectsLateEvents() {
+        Watermark p = new Watermark(100);
         assertTrue(p.isViolatedBy(99));
         assertFalse(p.isViolatedBy(100));
-        assertEquals(new Punctuation(150), p.max(new Punctuation(150)));
-        assertEquals(p, p.max(new Punctuation(50)));
+        assertEquals(new Watermark(150), p.max(new Watermark(150)));
+        assertEquals(p, p.max(new Watermark(50)));
     }
 }

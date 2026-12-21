@@ -10,7 +10,7 @@ same for streams of events.
 
 ## Goals (milestone 1)
 
-- Temporal event model: sync time, other time (validity interval), punctuations
+- Temporal event model: sync time, other time (validity interval), watermarks
 - Columnar batches with bitvector filtering and pooled reuse
 - Operators: `where`, `select`, windowing, snapshot `aggregate`, temporal `join`, `union`
 - A fluent, typed API

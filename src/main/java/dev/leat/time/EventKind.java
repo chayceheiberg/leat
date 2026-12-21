@@ -23,6 +23,6 @@ public enum EventKind {
     START,
     /** Marks the moment a previously started payload stops being valid. */
     END,
-    /** Carries no payload; only advances time. See {@link Punctuation}. */
-    PUNCTUATION
+    /** Carries no payload; only advances time. See {@link Watermark}. */
+    WATERMARK
 }
