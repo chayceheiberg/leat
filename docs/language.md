@@ -9,12 +9,16 @@ registered input streams and produces an output stream of result rows.
 
 ## 1. Concepts
 
-**Stream.** An unbounded, ordered sequence of events. Each stream is registered with a name, a
-schema (named, typed columns), and one **event-time column** that says when each event happened.
+**Stream.** An unbounded sequence of events. Each stream is registered through the Java API with a
+name, a schema (named, typed columns), a tick unit, ingest settings (section 6.4), and optionally a
+default event-time column.
 
 **Event time.** Time is measured in integer ticks. The tick unit (for example one millisecond) is
-chosen when the stream is registered, and all streams in one query must use the same unit. The
-event-time column has type `TIMESTAMP`.
+chosen when the stream is registered, and all streams in one query must use the same unit. An
+event's time is the value of one **event-time column**, which must have type `LONG` or `INT` (this
+document calls it `TIMESTAMP`). A query picks the column for each stream it reads with
+`USE TIMESTAMP <column>` (section 4); if it does not, the stream's default column is used. A
+stream registered without a default can only be read with `USE TIMESTAMP`.
 
 **Result row.** A query's output is a stream. Each output row has the columns named in the
 `SELECT` list, plus its own event time and, for windowed queries, a validity interval
@@ -22,16 +26,20 @@ event-time column has type `TIMESTAMP`.
 
 **Completeness.** A query never guesses that time has passed. Windows close, and results for them
 are emitted, only when the input stream promises that no earlier events remain (a watermark, see
-section 6.3). How those promises are produced is configured on the stream, not written in SQL.
+section 6.3). How those promises are produced is configured through the stream's ingest settings
+(section 6.4), not written in SQL.
 
 ## 2. Examples
 
-All examples use these streams, with a tick unit of one second so the numbers stay small.
+All examples use these streams, with a tick unit of one second so the numbers stay small. Both
+have `ts` as their default event-time column, so no example needs `USE TIMESTAMP`.
 
 ```
-trades(ts TIMESTAMP EVENT TIME, symbol STRING, price DOUBLE, qty INT)
-quotes(ts TIMESTAMP EVENT TIME, symbol STRING, bid DOUBLE)
+trades(ts TIMESTAMP, symbol STRING, price DOUBLE, qty INT)
+quotes(ts TIMESTAMP, symbol STRING, bid DOUBLE)
 ```
+
+To read `trades` by a different column, a query writes `FROM trades USE TIMESTAMP tradeTime`.
 
 ### 2.1 Filter and project
 
@@ -155,7 +163,8 @@ Rejected: a join must say how far apart events may be. See `E104`.
   is an error (`E107`): `500ms` is rejected on a stream whose tick is one second.
 
 Reserved words: `AND AS BETWEEN BY FALSE FROM GROUP HOP JOIN NOT ON OR SELECT SESSION TRUE TUMBLE
-WHERE WITHIN`.
+USE WHERE WITHIN`. `TIMESTAMP` is recognized only directly after `USE`, so it can still be used as
+a column name.
 
 ## 4. Grammar
 
@@ -169,7 +178,7 @@ select_list   = "*" | select_item { "," select_item } ;
 select_item   = expr [ [ "AS" ] ident ] ;
 
 source        = table_ref [ "JOIN" table_ref "ON" expr "WITHIN" interval ] ;
-table_ref     = ident [ [ "AS" ] ident ] ;
+table_ref     = ident [ [ "AS" ] ident ] [ "USE" "TIMESTAMP" ident ] ;
 
 group_list    = group_item { "," group_item } ;
 group_item    = window | expr ;
@@ -201,6 +210,10 @@ Notes:
 - `*` in a select list means every column of the source, in schema order, without the event-time
   column added again. In a join, `*` lists the left stream's columns and then the right's.
 - `AS` before a table alias or column alias may be omitted.
+- `USE TIMESTAMP col` names the event-time column for that table reference. `col` is a column of
+  the stream, written unqualified. In a join, each side has its own.
+- A table reference with no alias uses its stream name as its alias, so `FROM trades` allows both
+  `price` and `trades.price`.
 - A statement may end with an optional `;`.
 
 ## 5. Types and expressions
@@ -288,9 +301,21 @@ select list. They are not available in `WHERE`, because windows are assigned aft
 
 ### 6.4 Late events
 
+Watermarks come from the stream's **ingest settings**, which are given when the stream is
+registered and are not part of the SQL text:
+
+- **Slack:** a duration, default zero. For each table reference the ingest stage tracks the highest
+  event time seen, in the column the query chose, and issues a watermark at that time minus the
+  slack. A larger slack tolerates more out-of-order data and delays results by the same amount.
+- **Late-event policy:** what to do with a late event: drop it and count it (the default), send it
+  to a side output, or fail the query.
+
 An event that arrives after a watermark has already passed its time is **late**. Late events are
-not part of any result. What happens to them (dropped and counted, sent to a side output, or an
-error) is a property of the input stream's configuration and is not expressed in SQL.
+not part of any result.
+
+The settings belong to the stream, but they apply to whichever column a query uses. Watermarks
+depend on that column, so two queries that read one stream through different columns have
+independent watermarks.
 
 ### 6.5 Windows
 
@@ -325,7 +350,11 @@ A query is accepted only if all of these hold. Each failure has an error code (s
    `window_end` reference, or an expression built only from the grouping keys.
 6. A join has a `WITHIN` bound, and the `ON` condition is `BOOLEAN` and uses columns of both sides.
 7. A query without a join has exactly one stream in `FROM`.
-8. Output column names are unique, after `AS` aliases are applied. An unaliased expression gets the
+8. Every table reference has an event-time column: the one in `USE TIMESTAMP`, or else the stream's
+   default. The column exists and has type `LONG` or `INT`.
+9. When the same stream appears twice in one `FROM`, the two references have different aliases.
+10. All streams in one query have the same tick unit.
+11. Output column names are unique, after `AS` aliases are applied. An unaliased expression gets the
    generated name `col<N>`, where `N` is its position starting at 1; a bare column reference keeps
    its own name.
 
@@ -344,6 +373,10 @@ Errors are reported before the query starts, except runtime errors.
 | `E106` | Select item not computable from the grouping keys. |
 | `E107` | Invalid window parameter or duration: zero, `slide > size`, or not a whole number of ticks. |
 | `E108` | Duplicate output column name. |
+| `E109` | No event-time column: the stream has no default and the query has no `USE TIMESTAMP`. |
+| `E110` | Invalid event-time column: it does not exist, or is not `LONG` or `INT`. |
+| `E111` | The same alias is used for two table references in one query. |
+| `E112` | The streams in one query have different tick units. |
 | `R201` | Runtime error, such as division by zero. The query stops and reports the error. |
 
 ## 9. Not in v0
@@ -351,16 +384,18 @@ Errors are reported before the query starts, except runtime errors.
 Subqueries, `HAVING`, `ORDER BY`, `LIMIT`, `UNION`, `DISTINCT`, outer joins, joins of more than two
 streams, nulls, `CAST`, `CASE`, `IN`, `LIKE`, user-defined functions, DDL and DML (`CREATE`,
 `INSERT`), retractions or updating results, and exponent number literals. Stream registration
-(schema, event-time column, tick unit, lateness policy) is done through the Java API, not SQL.
+(schema, tick unit, default event-time column, ingest settings) is done through the Java API, not
+SQL.
 
 ## 10. Points I want you to review
 
 These are the choices I made without being sure. Disagree with any of them and I will change the
 document.
 
-1. **Window functions take no time argument.** `TUMBLE(10s)` uses the stream's
-   registered event-time column implicitly. Other dialects pass the column explicitly. Implicit is
-   shorter and there is only one event-time column per stream, but explicit reads more clearly.
+1. **Window functions take no time argument.** `TUMBLE(10s)` uses the table reference's event-time
+   column (from `USE TIMESTAMP` or the default) implicitly. Other dialects pass the column
+   explicitly. Implicit is shorter and each table reference has only one event-time column, but
+   explicit reads more clearly.
 2. **Windowed results are emitted once, when the window closes.** No early or updated results.
 3. **No nulls at all.** This keeps columns simple (no validity bitmaps) and removes three-valued
    logic, but real data often has missing values.
@@ -377,3 +412,8 @@ document.
 9. **`window_start` and `window_end` are not usable in `WHERE`.** They only exist after windowing.
 10. **Grouping keys without a window** (`GROUP BY symbol`) are rejected in v0 rather than meaning
     "running aggregate", because that would need updating results.
+11. **`USE TIMESTAMP` is per table reference.** It lets two queries read one stream by different
+    columns, but watermarks, ordering, and the copy of the time columns are then per query, not per
+    stream.
+12. **The tick unit and the ingest settings belong to the stream, not to the column.** Columns on
+    one stream cannot use different units, and slack cannot differ by column.
