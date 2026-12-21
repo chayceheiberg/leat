@@ -1,0 +1,373 @@
+# Leat query language, v0 draft
+
+Status: **draft for review**. Nothing here is implemented. This document is the contract the
+parser, compiler, and engine are built against. Where it is silent, the behavior is undefined and
+should be added here before it is implemented.
+
+The language is a small dialect of SQL for querying **streams**. A query reads one or two
+registered input streams and produces an output stream of result rows.
+
+## 1. Concepts
+
+**Stream.** An unbounded, ordered sequence of events. Each stream is registered with a name, a
+schema (named, typed columns), and one **event-time column** that says when each event happened.
+
+**Event time.** Time is measured in integer ticks. The tick unit (for example one millisecond) is
+chosen when the stream is registered, and all streams in one query must use the same unit. The
+event-time column has type `TIMESTAMP`.
+
+**Result row.** A query's output is a stream. Each output row has the columns named in the
+`SELECT` list, plus its own event time and, for windowed queries, a validity interval
+(see section 6).
+
+**Completeness.** A query never guesses that time has passed. Windows close, and results for them
+are emitted, only when the input stream promises that no earlier events remain (a punctuation, see
+section 6.3). How those promises are produced is configured on the stream, not written in SQL.
+
+## 2. Examples
+
+All examples use these streams, with a tick unit of one second so the numbers stay small.
+
+```
+trades(ts TIMESTAMP EVENT TIME, symbol STRING, price DOUBLE, qty INT)
+quotes(ts TIMESTAMP EVENT TIME, symbol STRING, bid DOUBLE)
+```
+
+### 2.1 Filter and project
+
+```sql
+SELECT symbol, price * qty AS value
+FROM trades
+WHERE qty >= 100
+```
+
+| Input `(ts, symbol, price, qty)` | Output `(symbol, value)` |
+|---|---|
+| `(1, 'A', 2.0, 50)` | no output, filtered by `WHERE` |
+| `(2, 'B', 3.0, 100)` | `('B', 300.0)` at event time 2 |
+| `(5, 'A', 2.5, 200)` | `('A', 500.0)` at event time 5 |
+
+Without a window, each input row produces at most one output row, at the same event time. Output
+is emitted as soon as the row is processed.
+
+### 2.2 Tumbling window
+
+```sql
+SELECT symbol, COUNT(*) AS n, window_start, window_end
+FROM trades
+GROUP BY symbol, TUMBLE(INTERVAL '10' SECOND)
+```
+
+Input events at ts = 1 (A), 3 (A), 4 (B), 11 (A), followed by a punctuation at 20.
+
+| symbol | n | window_start | window_end |
+|---|---|---|---|
+| A | 2 | 0 | 10 |
+| B | 1 | 0 | 10 |
+| A | 1 | 10 | 20 |
+
+The window `[0, 10)` is emitted when the stream promises time 10 is complete. Rows from the same
+window are in no particular order; rows from earlier windows come before rows from later ones.
+
+### 2.3 Hopping window
+
+```sql
+SELECT COUNT(*) AS n, window_start
+FROM trades
+GROUP BY HOP(INTERVAL '10' SECOND, INTERVAL '5' SECOND)
+```
+
+`HOP(size, slide)`. Windows start at every multiple of the slide. An event belongs to every window
+that contains its time. Input events at ts = 6, 8, 12, then a punctuation at 30.
+
+| n | window_start |
+|---|---|
+| 2 | 0 |
+| 3 | 5 |
+| 1 | 10 |
+
+Window `[0, 10)` holds 6 and 8. Window `[5, 15)` holds 6, 8, and 12. Window `[10, 20)` holds 12.
+Window `[-5, 5)` holds nothing and is not emitted. Windows with no events are never emitted.
+
+### 2.4 Session window
+
+```sql
+SELECT symbol, COUNT(*) AS n, window_start, window_end
+FROM trades
+GROUP BY symbol, SESSION(INTERVAL '5' SECOND)
+```
+
+A session continues while each event arrives within the gap of the previous one. It ends one gap
+after its last event. Input for symbol A at ts = 1, 3, 4, 20, 22, then a punctuation at 40.
+
+| symbol | n | window_start | window_end |
+|---|---|---|---|
+| A | 3 | 1 | 9 |
+| A | 2 | 20 | 27 |
+
+### 2.5 Temporal join
+
+```sql
+SELECT t.symbol, t.price, q.bid
+FROM trades AS t
+JOIN quotes AS q ON t.symbol = q.symbol WITHIN INTERVAL '2' SECOND
+```
+
+A trade and a quote match when the key condition holds and their event times differ by at most the
+`WITHIN` bound. Input: trade `(10, 'A', 5.0, 100)`; quotes `(9, 'A', 4.9)` and `(13, 'A', 5.1)`.
+
+| symbol | price | bid | event time |
+|---|---|---|---|
+| A | 5.0 | 4.9 | 10 |
+
+The second quote is three seconds after the trade, so it does not match. A joined row's event time
+is the later of the two input event times.
+
+### 2.6 Rejected queries
+
+```sql
+SELECT symbol, COUNT(*) FROM trades GROUP BY symbol
+```
+Rejected: an aggregate over an unbounded stream needs a window. See `E103`.
+
+```sql
+SELECT * FROM trades JOIN quotes ON trades.symbol = quotes.symbol
+```
+Rejected: a join must say how far apart events may be. See `E104`.
+
+## 3. Lexical rules
+
+- **Whitespace** separates tokens and is otherwise ignored.
+- **Comments:** `--` to end of line, and `/* ... */` (not nested).
+- **Keywords** are case-insensitive: `select`, `SELECT`, and `Select` are the same.
+- **Identifiers** are case-sensitive and match `[A-Za-z_][A-Za-z0-9_]*`. A name may also be written
+  in double quotes (`"my column"`) to allow other characters; a double quote inside is written `""`.
+  An unquoted identifier may not be a reserved word.
+- **Integer literals:** digits, such as `42`. A literal that does not fit in 32 bits has type `LONG`.
+- **Decimal literals:** digits with a `.`, such as `2.5`. Type `DOUBLE`. No exponent form in v0.
+- **String literals:** single quotes, with `''` for a quote inside: `'it''s'`.
+- **Boolean literals:** `TRUE`, `FALSE`.
+- **Interval literals:** `INTERVAL '<integer>' <unit>` where unit is `MILLISECOND`, `SECOND`,
+  `MINUTE`, `HOUR`, or `DAY`. Units may also be written in the plural.
+
+Reserved words: `AND AS BETWEEN BY DAY FALSE FROM GROUP HOP HOUR INTERVAL JOIN MILLISECOND MINUTE NOT
+ON OR SELECT SECOND SESSION TRUE TUMBLE WHERE WITHIN` (and the plurals of the units).
+
+## 4. Grammar
+
+EBNF. `[ x ]` is optional, `{ x }` is zero or more, `|` is alternation, quoted text is a keyword
+or symbol.
+
+```
+query         = "SELECT" select_list "FROM" source [ "WHERE" expr ] [ "GROUP" "BY" group_list ] ;
+
+select_list   = "*" | select_item { "," select_item } ;
+select_item   = expr [ [ "AS" ] ident ] ;
+
+source        = table_ref [ "JOIN" table_ref "ON" expr "WITHIN" interval ] ;
+table_ref     = ident [ [ "AS" ] ident ] ;
+
+group_list    = group_item { "," group_item } ;
+group_item    = window | expr ;
+window        = "TUMBLE" "(" interval ")"
+              | "HOP" "(" interval "," interval ")"
+              | "SESSION" "(" interval ")" ;
+
+expr          = or_expr ;
+or_expr       = and_expr { "OR" and_expr } ;
+and_expr      = not_expr { "AND" not_expr } ;
+not_expr      = "NOT" not_expr | comparison ;
+comparison    = additive [ comp_op additive | "BETWEEN" additive "AND" additive ] ;
+comp_op       = "=" | "<>" | "<" | "<=" | ">" | ">=" ;
+additive      = multiplicative { ( "+" | "-" ) multiplicative } ;
+multiplicative= unary { ( "*" | "/" | "%" ) unary } ;
+unary         = "-" unary | primary ;
+primary       = literal | column_ref | function_call | "(" expr ")" ;
+
+column_ref    = ident [ "." ident ] ;
+function_call = ident "(" [ "*" | expr { "," expr } ] ")" ;
+literal       = integer | decimal | string | "TRUE" | "FALSE" | interval ;
+interval      = "INTERVAL" string unit ;
+unit          = "MILLISECOND" | "SECOND" | "MINUTE" | "HOUR" | "DAY" ;   (* or plurals *)
+ident         = unquoted_ident | quoted_ident ;
+```
+
+Notes:
+
+- A `group_list` contains at most one `window`. The other items are grouping keys.
+- `*` in a select list means every column of the source, in schema order, without the event-time
+  column added again. In a join, `*` lists the left stream's columns and then the right's.
+- `AS` before a table alias or column alias may be omitted.
+- A statement may end with an optional `;`.
+
+## 5. Types and expressions
+
+### 5.1 Types
+
+| Type | Meaning | Storage (`ColumnType`) |
+|---|---|---|
+| `BOOLEAN` | true or false | `BOOLEAN` |
+| `INT` | 32-bit signed integer | `INT` |
+| `LONG` | 64-bit signed integer | `LONG` |
+| `DOUBLE` | 64-bit floating point | `DOUBLE` |
+| `STRING` | text | `OBJECT` (`String`) |
+| `TIMESTAMP` | an instant, in ticks | `LONG` |
+| `INTERVAL` | a duration, in ticks | `LONG` |
+
+**There are no nulls in v0.** Every column always has a value, and there is no `NULL` literal,
+`IS NULL`, or `COALESCE`.
+
+### 5.2 Conversions
+
+Numeric types widen implicitly: `INT` to `LONG` to `DOUBLE`. Nothing else converts implicitly.
+There is no `CAST` in v0. Comparing `STRING` to a number is an error.
+
+### 5.3 Operators
+
+| Operator | Operand types | Result |
+|---|---|---|
+| `+ - *` | numeric | the wider operand type |
+| `/` | numeric | integer operands truncate toward zero; otherwise `DOUBLE` |
+| `%` | `INT` or `LONG` | the wider operand type |
+| `- x` | numeric | same type |
+| `= <> < <= > >=` | two numerics, or two of the same other type | `BOOLEAN` |
+| `AND OR NOT` | `BOOLEAN` | `BOOLEAN` |
+| `x BETWEEN a AND b` | as for `<=` | `BOOLEAN`, inclusive at both ends |
+| `TIMESTAMP + INTERVAL`, `TIMESTAMP - INTERVAL` | | `TIMESTAMP` |
+| `TIMESTAMP - TIMESTAMP` | | `INTERVAL` |
+| `INTERVAL + INTERVAL`, `INTERVAL - INTERVAL` | | `INTERVAL` |
+
+Precedence, loosest first: `OR`, `AND`, `NOT`, comparison, `+ -`, `* / %`, unary minus.
+
+`AND` and `OR` do not promise short-circuit evaluation. A runtime error such as division by zero
+fails the query (section 8).
+
+### 5.4 Functions
+
+Aggregates, allowed only in the select list of a windowed query (section 7):
+
+| Function | Argument | Result |
+|---|---|---|
+| `COUNT(*)` | none | `LONG`, number of events |
+| `COUNT(x)` | any | `LONG`, same as `COUNT(*)` since there are no nulls |
+| `SUM(x)` | numeric | `LONG` for `INT` and `LONG`, else `DOUBLE` |
+| `AVG(x)` | numeric | `DOUBLE` |
+| `MIN(x)`, `MAX(x)` | numeric, `STRING`, `TIMESTAMP` | type of `x` |
+
+Scalar functions: `ABS(x)` for numeric `x`. More are added only when this document is updated.
+
+## 6. Time and results
+
+### 6.1 Event time of results
+
+- **Unwindowed query (no `GROUP BY` window):** each output row has the event time of the input row
+  that produced it. For a join, it is the later of the two.
+- **Windowed query:** each output row stands for one window and has a validity interval
+  `[window_start, window_end)`. Its event time is `window_start`.
+
+### 6.2 Window columns
+
+In a windowed query, `window_start` and `window_end` are available as `TIMESTAMP` columns in the
+select list. They are not available in `WHERE`, because windows are assigned after filtering.
+
+### 6.3 When results are emitted
+
+- **Unwindowed:** immediately.
+- **Windowed:** when the stream has promised that all events before `window_end` have arrived
+  (for a session window, before `window_end`, the last event plus the gap). The promise is a
+  punctuation; see the engine design. A window that never receives such a promise is never
+  emitted. A window with no events is never emitted.
+- **Order:** output rows are in non-decreasing event-time order. Within one event time, order is
+  unspecified.
+
+### 6.4 Late events
+
+An event that arrives after a punctuation has already passed its time is **late**. Late events are
+not part of any result. What happens to them (dropped and counted, sent to a side output, or an
+error) is a property of the input stream's configuration and is not expressed in SQL.
+
+### 6.5 Windows
+
+| Window | Definition |
+|---|---|
+| `TUMBLE(size)` | Fixed, non-overlapping windows `[k*size, (k+1)*size)`. |
+| `HOP(size, slide)` | Windows `[k*slide, k*slide + size)`. `slide` must be at most `size`. An event belongs to every window containing it. |
+| `SESSION(gap)` | A window starts at an event and ends at the last event plus `gap`. An event within `gap` of the current window's last event extends it. |
+
+Windows are aligned to time zero. Window sizes, slides, and gaps must be positive.
+
+Grouping keys partition the stream, and windows are computed per key. A `SESSION` window is
+tracked separately for each key combination.
+
+### 6.6 Joins
+
+`a JOIN b ON cond WITHIN d` pairs an event from `a` and an event from `b` when `cond` is true and
+the absolute difference of their event times is at most `d`. The output row's event time is the
+later of the two. There is one `WITHIN` bound, symmetric around the left event. The join is an
+inner join; there are no outer joins in v0.
+
+## 7. Static rules
+
+A query is accepted only if all of these hold. Each failure has an error code (section 8).
+
+1. Every stream, column, and alias name resolves, and column references are unambiguous. In a join,
+   a column that exists in both streams must be qualified.
+2. Every expression type-checks.
+3. `WHERE` is `BOOLEAN`, contains no aggregate, and does not use `window_start` or `window_end`.
+4. If the select list contains an aggregate, the query has a window.
+5. In a windowed query, every select item is either an aggregate expression, a `window_start` or
+   `window_end` reference, or an expression built only from the grouping keys.
+6. A join has a `WITHIN` bound, and the `ON` condition is `BOOLEAN` and uses columns of both sides.
+7. A query without a join has exactly one stream in `FROM`.
+8. Output column names are unique, after `AS` aliases are applied. An unaliased expression gets the
+   generated name `col<N>`, where `N` is its position starting at 1; a bare column reference keeps
+   its own name.
+
+## 8. Errors
+
+Errors are reported before the query starts, except runtime errors.
+
+| Code | Condition |
+|---|---|
+| `E001` | Syntax error. The message gives the line, column, and the token found. |
+| `E101` | Unknown stream. |
+| `E102` | Unknown or ambiguous column. |
+| `E103` | Aggregate used without a window, or `WHERE` contains an aggregate. |
+| `E104` | Join without a `WITHIN` bound. |
+| `E105` | Type mismatch, such as comparing a `STRING` to a `DOUBLE`. |
+| `E106` | Select item not computable from the grouping keys. |
+| `E107` | Invalid window parameter (zero, negative, or `slide > size`). |
+| `E108` | Duplicate output column name. |
+| `R201` | Runtime error, such as division by zero. The query stops and reports the error. |
+
+## 9. Not in v0
+
+Subqueries, `HAVING`, `ORDER BY`, `LIMIT`, `UNION`, `DISTINCT`, outer joins, joins of more than two
+streams, nulls, `CAST`, `CASE`, `IN`, `LIKE`, user-defined functions, DDL and DML (`CREATE`,
+`INSERT`), retractions or updating results, and exponent number literals. Stream registration
+(schema, event-time column, tick unit, lateness policy) is done through the Java API, not SQL.
+
+## 10. Points I want you to review
+
+These are the choices I made without being sure. Disagree with any of them and I will change the
+document.
+
+1. **Window functions take no time argument.** `TUMBLE(INTERVAL '10' SECOND)` uses the stream's
+   registered event-time column implicitly. Other dialects pass the column explicitly. Implicit is
+   shorter and there is only one event-time column per stream, but explicit reads more clearly.
+2. **Windowed results are emitted once, when the window closes.** No early or updated results.
+3. **No nulls at all.** This keeps columns simple (no validity bitmaps) and removes three-valued
+   logic, but real data often has missing values.
+4. **Result event time is `window_start`.** The alternative is `window_end`, which is when the
+   result becomes known. I chose `window_start` so a result row's validity interval matches the
+   `Validity` model directly.
+5. **`WITHIN` is the only join time bound,** and is symmetric. Asymmetric bounds (for example "quote
+   within 5 seconds before the trade") are not expressible.
+6. **Aggregate over `INT` returns `LONG` for `SUM`.** Prevents silent overflow, at the cost of an
+   unexpected type.
+7. **Division of integers truncates.** Matches Java and most SQL dialects, but surprises some users.
+8. **Runtime errors stop the whole query.** A single bad row, such as division by zero, ends the
+   query. The alternative is to skip the row and report it.
+9. **`window_start` and `window_end` are not usable in `WHERE`.** They only exist after windowing.
+10. **Grouping keys without a window** (`GROUP BY symbol`) are rejected in v0 rather than meaning
+    "running aggregate", because that would need updating results.

@@ -1,0 +1,8 @@
+Leat
+Copyright 2026 The Leat Authors
+
+This product includes software developed by The Leat Authors.
+
+Leat's design is based on the ideas in the paper "Trill: A High-Performance
+Incremental Query Processor for Diverse Analytics" (Chandramouli et al.,
+PVLDB 2015). It contains no source code from the Trill project.

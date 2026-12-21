@@ -1,0 +1,202 @@
+/*
+ * Copyright 2026 The Leat Authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package dev.leat.batch;
+
+import dev.leat.time.EventKind;
+import dev.leat.time.Validity;
+
+/**
+ * A fixed-capacity group of events stored column by column.
+ *
+ * <p>Every batch has three time columns ({@code syncTime}, {@code otherTime}, {@code kind}), a
+ * {@link BitVector} saying which rows are filtered out, and one payload column per schema field.
+ * Rows {@code [0, count)} are in use. Operators filter by setting bits, never by moving data.
+ *
+ * <p>The arrays are exposed directly so operator loops can run over them without indirection.
+ * A batch is mutable and is owned by one operator at a time.
+ *
+ * <p>How the two time columns are read depends on the row's kind:
+ * <ul>
+ *   <li>{@code INTERVAL}: sync time is the start, other time is the end.
+ *   <li>{@code START}: sync time is the start; other time is {@link Validity#FOREVER}.
+ *   <li>{@code END}: sync time is the end; other time is the original start.
+ *   <li>{@code PUNCTUATION}: sync time is the promised time; other time is unused.
+ * </ul>
+ */
+public final class Batch {
+
+    private static final EventKind[] KINDS = EventKind.values();
+
+    private final Schema schema;
+    private final int capacity;
+    private final long[] syncTime;
+    private final long[] otherTime;
+    private final byte[] kind;
+    private final BitVector filtered;
+    private final Column[] columns;
+    private int count;
+
+    private Batch(Schema schema, int capacity) {
+        if (capacity <= 0) {
+            throw new IllegalArgumentException("capacity must be positive: " + capacity);
+        }
+        this.schema = schema;
+        this.capacity = capacity;
+        this.syncTime = new long[capacity];
+        this.otherTime = new long[capacity];
+        this.kind = new byte[capacity];
+        this.filtered = new BitVector(capacity);
+        this.columns = new Column[schema.size()];
+        for (int i = 0; i < columns.length; i++) {
+            columns[i] = newColumn(schema.type(i), capacity);
+        }
+    }
+
+    /** Creates an empty batch for {@code schema} that can hold {@code capacity} rows. */
+    public static Batch create(Schema schema, int capacity) {
+        return new Batch(schema, capacity);
+    }
+
+    private static Column newColumn(ColumnType type, int capacity) {
+        return switch (type) {
+            case LONG -> new LongColumn(capacity);
+            case INT -> new IntColumn(capacity);
+            case DOUBLE -> new DoubleColumn(capacity);
+            case BOOLEAN -> new BooleanColumn(capacity);
+            case OBJECT -> new ObjectColumn(capacity);
+        };
+    }
+
+    /** Returns the schema shared by every batch of this stream. */
+    public Schema schema() {
+        return schema;
+    }
+
+    /** Returns the maximum number of rows. */
+    public int capacity() {
+        return capacity;
+    }
+
+    /** Returns the number of rows in use. */
+    public int count() {
+        return count;
+    }
+
+    /** Returns whether no more rows can be added. */
+    public boolean isFull() {
+        return count == capacity;
+    }
+
+    /** Returns the sync-time column. */
+    public long[] syncTimes() {
+        return syncTime;
+    }
+
+    /** Returns the other-time column. */
+    public long[] otherTimes() {
+        return otherTime;
+    }
+
+    /** Returns the raw kind column: each byte is an {@link EventKind} ordinal. */
+    public byte[] kinds() {
+        return kind;
+    }
+
+    /** Returns the row bit vector. A set bit means the row is filtered out. */
+    public BitVector filtered() {
+        return filtered;
+    }
+
+    /** Returns payload column {@code i}. */
+    public Column column(int i) {
+        return columns[i];
+    }
+
+    /** Returns payload column {@code i} as a long column. */
+    public LongColumn longColumn(int i) {
+        return (LongColumn) columns[i];
+    }
+
+    /** Returns payload column {@code i} as an int column. */
+    public IntColumn intColumn(int i) {
+        return (IntColumn) columns[i];
+    }
+
+    /** Returns payload column {@code i} as a double column. */
+    public DoubleColumn doubleColumn(int i) {
+        return (DoubleColumn) columns[i];
+    }
+
+    /** Returns payload column {@code i} as a boolean column. */
+    public BooleanColumn booleanColumn(int i) {
+        return (BooleanColumn) columns[i];
+    }
+
+    /** Returns payload column {@code i} as an object column. */
+    public ObjectColumn objectColumn(int i) {
+        return (ObjectColumn) columns[i];
+    }
+
+    /**
+     * Appends a row's time fields and returns its index. The caller then fills the payload columns
+     * at that index.
+     *
+     * @throws IllegalStateException if the batch is full
+     */
+    public int add(EventKind eventKind, long sync, long other) {
+        if (count == capacity) {
+            throw new IllegalStateException("batch is full (" + capacity + " rows)");
+        }
+        int row = count++;
+        syncTime[row] = sync;
+        otherTime[row] = other;
+        kind[row] = (byte) eventKind.ordinal();
+        return row;
+    }
+
+    /** Returns the kind of {@code row}. */
+    public EventKind kind(int row) {
+        return KINDS[kind[row]];
+    }
+
+    /** Returns whether {@code row} is in use and has not been filtered out. */
+    public boolean isLive(int row) {
+        return row >= 0 && row < count && !filtered.get(row);
+    }
+
+    /**
+     * Returns the validity interval of {@code row}, for tests and debugging.
+     *
+     * @throws IllegalStateException if the row is a punctuation, which has no validity
+     */
+    public Validity validity(int row) {
+        return switch (kind(row)) {
+            case INTERVAL -> new Validity(syncTime[row], otherTime[row]);
+            case START -> Validity.openEnded(syncTime[row]);
+            case END -> new Validity(otherTime[row], syncTime[row]);
+            case PUNCTUATION -> throw new IllegalStateException("row " + row + " is a punctuation");
+        };
+    }
+
+    /** Empties the batch for reuse: no rows, no filtered bits, no retained object references. */
+    public void clear() {
+        count = 0;
+        filtered.clearAll();
+        for (Column c : columns) {
+            c.reset();
+        }
+    }
+}
