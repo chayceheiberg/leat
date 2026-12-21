@@ -55,7 +55,7 @@ is emitted as soon as the row is processed.
 ```sql
 SELECT symbol, COUNT(*) AS n, window_start, window_end
 FROM trades
-GROUP BY symbol, TUMBLE(INTERVAL '10' SECOND)
+GROUP BY symbol, TUMBLE(10s)
 ```
 
 Input events at ts = 1 (A), 3 (A), 4 (B), 11 (A), followed by a punctuation at 20.
@@ -74,7 +74,7 @@ window are in no particular order; rows from earlier windows come before rows fr
 ```sql
 SELECT COUNT(*) AS n, window_start
 FROM trades
-GROUP BY HOP(INTERVAL '10' SECOND, INTERVAL '5' SECOND)
+GROUP BY HOP(10s, 5s)
 ```
 
 `HOP(size, slide)`. Windows start at every multiple of the slide. An event belongs to every window
@@ -94,7 +94,7 @@ Window `[-5, 5)` holds nothing and is not emitted. Windows with no events are ne
 ```sql
 SELECT symbol, COUNT(*) AS n, window_start, window_end
 FROM trades
-GROUP BY symbol, SESSION(INTERVAL '5' SECOND)
+GROUP BY symbol, SESSION(5s)
 ```
 
 A session continues while each event arrives within the gap of the previous one. It ends one gap
@@ -110,7 +110,7 @@ after its last event. Input for symbol A at ts = 1, 3, 4, 20, 22, then a punctua
 ```sql
 SELECT t.symbol, t.price, q.bid
 FROM trades AS t
-JOIN quotes AS q ON t.symbol = q.symbol WITHIN INTERVAL '2' SECOND
+JOIN quotes AS q ON t.symbol = q.symbol WITHIN 2s
 ```
 
 A trade and a quote match when the key condition holds and their event times differ by at most the
@@ -147,11 +147,15 @@ Rejected: a join must say how far apart events may be. See `E104`.
 - **Decimal literals:** digits with a `.`, such as `2.5`. Type `DOUBLE`. No exponent form in v0.
 - **String literals:** single quotes, with `''` for a quote inside: `'it''s'`.
 - **Boolean literals:** `TRUE`, `FALSE`.
-- **Interval literals:** `INTERVAL '<integer>' <unit>` where unit is `MILLISECOND`, `SECOND`,
-  `MINUTE`, `HOUR`, or `DAY`. Units may also be written in the plural.
+- **Duration literals:** an integer immediately followed by a unit letter, with no space:
+  `500ms`, `10s`, `5m`, `2h`, `1d`. The units are `ms` (millisecond), `s` (second), `m` (minute),
+  `h` (hour), and `d` (day), in lower case only. There is no month unit, so `m` always means
+  minute; durations are exact. A duration is converted to ticks using the stream's tick unit, so
+  with a one-millisecond tick `10s` is 10000 ticks. A duration that is not a whole number of ticks
+  is an error (`E107`): `500ms` is rejected on a stream whose tick is one second.
 
-Reserved words: `AND AS BETWEEN BY DAY FALSE FROM GROUP HOP HOUR INTERVAL JOIN MILLISECOND MINUTE NOT
-ON OR SELECT SECOND SESSION TRUE TUMBLE WHERE WITHIN` (and the plurals of the units).
+Reserved words: `AND AS BETWEEN BY FALSE FROM GROUP HOP JOIN NOT ON OR SELECT SESSION TRUE TUMBLE
+WHERE WITHIN`.
 
 ## 4. Grammar
 
@@ -187,8 +191,7 @@ primary       = literal | column_ref | function_call | "(" expr ")" ;
 column_ref    = ident [ "." ident ] ;
 function_call = ident "(" [ "*" | expr { "," expr } ] ")" ;
 literal       = integer | decimal | string | "TRUE" | "FALSE" | interval ;
-interval      = "INTERVAL" string unit ;
-unit          = "MILLISECOND" | "SECOND" | "MINUTE" | "HOUR" | "DAY" ;   (* or plurals *)
+interval      = integer_digits ( "ms" | "s" | "m" | "h" | "d" ) ;   (* one token, no space *)
 ident         = unquoted_ident | quoted_ident ;
 ```
 
@@ -213,6 +216,9 @@ Notes:
 | `STRING` | text | `OBJECT` (`String`) |
 | `TIMESTAMP` | an instant, in ticks | `LONG` |
 | `INTERVAL` | a duration, in ticks | `LONG` |
+
+The type names are descriptive only. There is no `CAST` or type syntax in v0, so a query never writes one;
+`INTERVAL` values come from duration literals such as `10s`.
 
 **There are no nulls in v0.** Every column always has a value, and there is no `NULL` literal,
 `IS NULL`, or `COALESCE`.
@@ -336,7 +342,7 @@ Errors are reported before the query starts, except runtime errors.
 | `E104` | Join without a `WITHIN` bound. |
 | `E105` | Type mismatch, such as comparing a `STRING` to a `DOUBLE`. |
 | `E106` | Select item not computable from the grouping keys. |
-| `E107` | Invalid window parameter (zero, negative, or `slide > size`). |
+| `E107` | Invalid window parameter or duration: zero, `slide > size`, or not a whole number of ticks. |
 | `E108` | Duplicate output column name. |
 | `R201` | Runtime error, such as division by zero. The query stops and reports the error. |
 
@@ -352,7 +358,7 @@ streams, nulls, `CAST`, `CASE`, `IN`, `LIKE`, user-defined functions, DDL and DM
 These are the choices I made without being sure. Disagree with any of them and I will change the
 document.
 
-1. **Window functions take no time argument.** `TUMBLE(INTERVAL '10' SECOND)` uses the stream's
+1. **Window functions take no time argument.** `TUMBLE(10s)` uses the stream's
    registered event-time column implicitly. Other dialects pass the column explicitly. Implicit is
    shorter and there is only one event-time column per stream, but explicit reads more clearly.
 2. **Windowed results are emitted once, when the window closes.** No early or updated results.
