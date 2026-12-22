@@ -160,7 +160,7 @@ public final class Select extends Operator {
         /**
          * Copies input column {@code name} to the output under the name {@code as}.
          *
-         * @throws IllegalArgumentException if the input has no such column
+         * @throws dev.leat.batch.SchemaException if the input has no such column
          */
         public Builder column(String name, String as) {
             int src = input.indexOf(name);

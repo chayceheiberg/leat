@@ -20,6 +20,7 @@ import dev.leat.batch.BatchPool;
 import dev.leat.batch.BitVector;
 import dev.leat.batch.ColumnType;
 import dev.leat.batch.Schema;
+import dev.leat.batch.SchemaException;
 import dev.leat.time.EventKind;
 import java.util.ArrayDeque;
 
@@ -70,6 +71,9 @@ public final class Union extends Emitter {
     private long lastWatermark = Long.MIN_VALUE;
 
     private Union(Schema schema) {
+        if (schema == null) {
+            throw new IllegalArgumentException("schema is required");
+        }
         this.schema = schema;
         this.types = new ColumnType[schema.size()];
         for (int i = 0; i < types.length; i++) {
@@ -100,7 +104,7 @@ public final class Union extends Emitter {
     private void accept(Side side, Batch batch) {
         synchronized (lock) {
             if (!batch.schema().equals(schema)) {
-                throw new IllegalArgumentException(
+                throw new SchemaException(
                         "batch schema " + batch.schema() + " differs from the union's " + schema);
             }
             if (pool == null) {

@@ -25,6 +25,7 @@ import dev.leat.batch.Batch;
 import dev.leat.batch.BatchPool;
 import dev.leat.batch.ColumnType;
 import dev.leat.batch.Schema;
+import dev.leat.batch.SchemaException;
 import dev.leat.time.EventKind;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -178,7 +179,7 @@ class SelectTest {
 
     @Test
     void rejectsUnknownColumnsAndDuplicateOutputNames() {
-        assertThrows(IllegalArgumentException.class, () -> Select.from(TRADES).column("nope"));
+        assertThrows(SchemaException.class, () -> Select.from(TRADES).column("nope"));
         assertThrows(IllegalArgumentException.class, () -> Select.from(TRADES).column("qty").column("price", "qty"));
     }
 

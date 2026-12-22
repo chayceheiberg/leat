@@ -119,6 +119,24 @@ class BatchTest {
     }
 
     @Test
+    void copyPayloadRowMovesValuesAndRejectsADifferentSchema() {
+        Batch src = Batch.create(schema(), 4);
+        Batch dst = Batch.create(schema(), 4);
+        int row = src.add(EventKind.INTERVAL, 1, 2);
+        src.longColumn(1).values()[row] = 42;
+        src.copyPayloadRow(row, dst, 3);
+        assertEquals(42, dst.longColumn(1).values()[3]);
+        Batch other = Batch.create(Schema.builder().addLong("x").build(), 4);
+        assertThrows(SchemaException.class, () -> src.copyPayloadRow(row, other, 0));
+    }
+
+    @Test
+    void rejectsANullSchema() {
+        assertThrows(IllegalArgumentException.class, () -> Batch.create(null, 4));
+        assertThrows(IllegalArgumentException.class, () -> new BatchPool(null, 4, 1));
+    }
+
+    @Test
     void rejectsNonPositiveCapacity() {
         assertThrows(IllegalArgumentException.class, () -> Batch.create(schema(), 0));
     }

@@ -52,6 +52,9 @@ public final class Batch {
     private int count;
 
     private Batch(Schema schema, int capacity, BatchPool pool) {
+        if (schema == null) {
+            throw new IllegalArgumentException("schema is required");
+        }
         if (capacity <= 0) {
             throw new IllegalArgumentException("capacity must be positive: " + capacity);
         }
@@ -248,11 +251,11 @@ public final class Batch {
      * {@code dst}. Time columns, kinds and filtered bits are not touched, and {@code dst}'s row
      * count does not change, so this also serves to move rows in and out of a slot store.
      *
-     * @throws IllegalArgumentException if the schemas differ
+     * @throws SchemaException if the schemas differ
      */
     public void copyPayloadRow(int srcRow, Batch dst, int dstRow) {
         if (!schema.equals(dst.schema)) {
-            throw new IllegalArgumentException("schema mismatch");
+            throw new SchemaException("schema " + dst.schema + " differs from " + schema);
         }
         for (int c = 0; c < columns.length; c++) {
             switch (columns[c].type()) {

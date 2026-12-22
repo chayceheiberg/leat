@@ -129,8 +129,9 @@ final class ReorderBuffer {
 
     private void siftDown(int i) {
         int slot = heap[i];
-        int half = size >>> 1;
-        while (i < half) {
+        // Nodes from firstLeaf on have no children, so only the nodes before it need sifting.
+        int firstLeaf = size >>> 1;
+        while (i < firstLeaf) {
             int child = 2 * i + 1;
             if (child + 1 < size && before(heap[child + 1], heap[child])) {
                 child++;

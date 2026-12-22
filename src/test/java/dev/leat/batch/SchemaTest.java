@@ -42,7 +42,7 @@ class SchemaTest {
     void indexOfFindsFieldsAndRejectsUnknown() {
         Schema s = trades();
         assertEquals(1, s.indexOf("qty"));
-        assertThrows(IllegalArgumentException.class, () -> s.indexOf("nope"));
+        assertThrows(SchemaException.class, () -> s.indexOf("nope"));
     }
 
     @Test

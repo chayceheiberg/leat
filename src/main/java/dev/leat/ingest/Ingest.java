@@ -19,6 +19,7 @@ import dev.leat.batch.Batch;
 import dev.leat.batch.BatchPool;
 import dev.leat.batch.ColumnType;
 import dev.leat.batch.Schema;
+import dev.leat.batch.SchemaException;
 import dev.leat.operator.Operator;
 import dev.leat.time.EventKind;
 import dev.leat.time.Validity;
@@ -73,17 +74,17 @@ public final class Ingest extends Operator implements AutoCloseable {
      * @param schema the payload schema of the input, and of the output
      * @param timeColumnName the name of the column holding event time, a {@code LONG} or {@code INT}
      * @param settings slack, late policy and batch size
-     * @throws IllegalArgumentException if the column is missing or not a long or int
+     * @throws IllegalArgumentException if the schema is null
+     * @throws SchemaException if the column is missing or not a long or int
      */
     public Ingest(Schema schema, String timeColumnName, IngestSettings settings) {
-        int index = schema.indexOf(timeColumnName);
-        if (index < 0) {
-            throw new IllegalArgumentException("no column named '" + timeColumnName + "' in " + schema);
+        if (schema == null) {
+            throw new IllegalArgumentException("schema is required");
         }
+        int index = schema.indexOf(timeColumnName);
         ColumnType type = schema.type(index);
         if (type != ColumnType.LONG && type != ColumnType.INT) {
-            throw new IllegalArgumentException(
-                    "time column '" + timeColumnName + "' must be LONG or INT, not " + type);
+            throw new SchemaException("time column '" + timeColumnName + "' must be LONG or INT, not " + type);
         }
         this.schema = schema;
         this.timeColumn = index;
@@ -106,7 +107,7 @@ public final class Ingest extends Operator implements AutoCloseable {
                 throw new IllegalStateException("ingest is closed");
             }
             if (!schema.equals(raw.schema())) {
-                throw new IllegalArgumentException("batch schema does not match the ingest schema");
+                throw new SchemaException("batch schema " + raw.schema() + " differs from the ingest schema " + schema);
             }
             for (int row = 0; row < raw.count(); row++) {
                 if (raw.filtered().get(row)) {

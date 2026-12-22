@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import dev.leat.batch.Batch;
 import dev.leat.batch.BatchPool;
 import dev.leat.batch.Schema;
+import dev.leat.batch.SchemaException;
 import dev.leat.operator.Receiver;
 import dev.leat.time.EventKind;
 import dev.leat.time.Validity;
@@ -204,8 +205,9 @@ class IngestTest {
     @Test
     void rejectsBadTimeColumns() {
         Schema schema = Schema.builder().addLong("ts").addDouble("d").build();
-        assertThrows(IllegalArgumentException.class, () -> new Ingest(schema, "missing", IngestSettings.defaults()));
-        assertThrows(IllegalArgumentException.class, () -> new Ingest(schema, "d", IngestSettings.defaults()));
+        assertThrows(SchemaException.class, () -> new Ingest(schema, "missing", IngestSettings.defaults()));
+        assertThrows(SchemaException.class, () -> new Ingest(schema, "d", IngestSettings.defaults()));
+        assertThrows(IllegalArgumentException.class, () -> new Ingest(null, "ts", IngestSettings.defaults()));
     }
 
     @Test
@@ -216,7 +218,7 @@ class IngestTest {
         assertThrows(IllegalArgumentException.class, () -> in.onBatch(wm));
         assertThrows(IllegalArgumentException.class, () -> in.onBatch(raw(Long.MAX_VALUE)));
         Schema other = Schema.builder().addLong("ts").build();
-        assertThrows(IllegalArgumentException.class, () -> in.onBatch(Batch.create(other, 2)));
+        assertThrows(SchemaException.class, () -> in.onBatch(Batch.create(other, 2)));
     }
 
     @Test
