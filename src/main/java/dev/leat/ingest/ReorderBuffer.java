@@ -25,7 +25,7 @@ import java.util.Arrays;
  * <p>Payloads live in a slot store, one batch whose rows are used as slots, so rows are copied once
  * on the way in and once on the way out. A binary min-heap of slot numbers, ordered by event time
  * and then arrival order, says which row comes next. Equal times therefore keep their arrival order.
- * The store doubles when it fills. A freed slot keeps its old object references until it is reused.
+ * The store doubles when it fills. A slot's object references are dropped when its row leaves.
  */
 final class ReorderBuffer {
 
@@ -56,6 +56,11 @@ final class ReorderBuffer {
         freeCount = 0;
     }
 
+    /** Returns the slot store, for tests. */
+    Batch store() {
+        return store;
+    }
+
     boolean isEmpty() {
         return size == 0;
     }
@@ -82,6 +87,7 @@ final class ReorderBuffer {
     void popInto(Batch out, int outRow) {
         int slot = heap[0];
         store.copyPayloadRow(slot, out, outRow);
+        store.clearObjectsInRow(slot);
         free[freeCount++] = slot;
         heap[0] = heap[--size];
         if (size > 0) {

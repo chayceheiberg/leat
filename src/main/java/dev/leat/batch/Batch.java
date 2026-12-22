@@ -268,6 +268,18 @@ public final class Batch {
         }
     }
 
+    /**
+     * Drops the object references held in row {@code row}, so a row that is no longer needed does
+     * not keep its payload alive. Primitive values are left as they are.
+     */
+    public void clearObjectsInRow(int row) {
+        for (Column c : columns) {
+            if (c instanceof ObjectColumn objects) {
+                objects.values()[row] = null;
+            }
+        }
+    }
+
     /** Empties the batch for reuse: no rows, no filtered bits, no retained object references. */
     public void clear() {
         count = 0;
