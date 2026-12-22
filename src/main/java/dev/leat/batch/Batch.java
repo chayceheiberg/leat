@@ -191,6 +191,24 @@ public final class Batch {
         };
     }
 
+    /**
+     * Makes this batch's rows match {@code source}'s: the same count, time columns, kinds, and
+     * filtered bits. Payload columns are not touched. Used by operators that build an output batch
+     * with a different schema but the same rows.
+     *
+     * @throws IllegalArgumentException if the capacities differ
+     */
+    public void copyTimesAndFilterFrom(Batch source) {
+        if (source.capacity != capacity) {
+            throw new IllegalArgumentException("capacity " + source.capacity + " differs from " + capacity);
+        }
+        System.arraycopy(source.syncTime, 0, syncTime, 0, source.count);
+        System.arraycopy(source.otherTime, 0, otherTime, 0, source.count);
+        System.arraycopy(source.kind, 0, kind, 0, source.count);
+        filtered.copyFrom(source.filtered);
+        count = source.count;
+    }
+
     /** Empties the batch for reuse: no rows, no filtered bits, no retained object references. */
     public void clear() {
         count = 0;

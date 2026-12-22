@@ -65,6 +65,18 @@ public final class BitVector {
         Arrays.fill(words, 0L);
     }
 
+    /**
+     * Makes this vector's bits equal to {@code other}'s.
+     *
+     * @throws IllegalArgumentException if the capacities differ
+     */
+    public void copyFrom(BitVector other) {
+        if (other.capacity != capacity) {
+            throw new IllegalArgumentException("capacity " + other.capacity + " differs from " + capacity);
+        }
+        System.arraycopy(other.words, 0, words, 0, words.length);
+    }
+
     /** Returns the number of set bits. */
     public int cardinality() {
         int n = 0;
