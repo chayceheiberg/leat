@@ -7,7 +7,7 @@
 A temporal, columnar stream processing library for Java, based on the design of
 the [Trill paper](https://www.vldb.org/pvldb/vol8/p401-chandramouli.pdf).
 
-> **Status:** early scaffold. No engine code yet.
+> **Status:** early development. The batch model and the where, select, union and ingest operators exist; windows, aggregates, joins and the SQL front end are still to come.
 
 A *leat* is a channel that carries water to where it does work. Leat does the
 same for streams of events.

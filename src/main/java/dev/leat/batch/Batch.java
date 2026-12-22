@@ -243,6 +243,28 @@ public final class Batch {
         count = source.count;
     }
 
+    /**
+     * Copies the payload values of row {@code srcRow} of this batch into row {@code dstRow} of
+     * {@code dst}. Time columns, kinds and filtered bits are not touched, and {@code dst}'s row
+     * count does not change, so this also serves to move rows in and out of a slot store.
+     *
+     * @throws IllegalArgumentException if the schemas differ
+     */
+    public void copyPayloadRow(int srcRow, Batch dst, int dstRow) {
+        if (!schema.equals(dst.schema)) {
+            throw new IllegalArgumentException("schema mismatch");
+        }
+        for (int c = 0; c < columns.length; c++) {
+            switch (columns[c].type()) {
+                case LONG -> dst.longColumn(c).values()[dstRow] = longColumn(c).values()[srcRow];
+                case INT -> dst.intColumn(c).values()[dstRow] = intColumn(c).values()[srcRow];
+                case DOUBLE -> dst.doubleColumn(c).values()[dstRow] = doubleColumn(c).values()[srcRow];
+                case BOOLEAN -> dst.booleanColumn(c).values()[dstRow] = booleanColumn(c).values()[srcRow];
+                case OBJECT -> dst.objectColumn(c).values()[dstRow] = objectColumn(c).values()[srcRow];
+            }
+        }
+    }
+
     /** Empties the batch for reuse: no rows, no filtered bits, no retained object references. */
     public void clear() {
         count = 0;

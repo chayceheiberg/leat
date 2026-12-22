@@ -1,4 +1,4 @@
 # Leat project rules
 
-- Do not add AI attribution to commits or pull requests: no `Co-Authored-By: Claude ...` trailer and no "Generated with Claude Code" line. Commits are authored by the repo owner only.
+- Commits and pull requests may carry the default Claude attribution (`Co-Authored-By: Claude ...` trailer and "Generated with Claude Code" line). The repo owner reversed the earlier no-attribution rule.
 - Do not copy code from Trill (Microsoft). Implement from the public concepts in the paper only, in original code.
