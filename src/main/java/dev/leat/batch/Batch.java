@@ -52,6 +52,9 @@ public final class Batch {
     private int count;
 
     private Batch(Schema schema, int capacity, BatchPool pool) {
+        if (schema == null) {
+            throw new IllegalArgumentException("schema is required");
+        }
         if (capacity <= 0) {
             throw new IllegalArgumentException("capacity must be positive: " + capacity);
         }
@@ -241,6 +244,40 @@ public final class Batch {
         System.arraycopy(source.kind, 0, kind, 0, source.count);
         filtered.copyFrom(source.filtered);
         count = source.count;
+    }
+
+    /**
+     * Copies the payload values of row {@code srcRow} of this batch into row {@code dstRow} of
+     * {@code dst}. Time columns, kinds and filtered bits are not touched, and {@code dst}'s row
+     * count does not change, so this also serves to move rows in and out of a slot store.
+     *
+     * @throws SchemaException if the schemas differ
+     */
+    public void copyPayloadRow(int srcRow, Batch dst, int dstRow) {
+        if (!schema.equals(dst.schema)) {
+            throw new SchemaException("schema " + dst.schema + " differs from " + schema);
+        }
+        for (int c = 0; c < columns.length; c++) {
+            switch (columns[c].type()) {
+                case LONG -> dst.longColumn(c).values()[dstRow] = longColumn(c).values()[srcRow];
+                case INT -> dst.intColumn(c).values()[dstRow] = intColumn(c).values()[srcRow];
+                case DOUBLE -> dst.doubleColumn(c).values()[dstRow] = doubleColumn(c).values()[srcRow];
+                case BOOLEAN -> dst.booleanColumn(c).values()[dstRow] = booleanColumn(c).values()[srcRow];
+                case OBJECT -> dst.objectColumn(c).values()[dstRow] = objectColumn(c).values()[srcRow];
+            }
+        }
+    }
+
+    /**
+     * Drops the object references held in row {@code row}, so a row that is no longer needed does
+     * not keep its payload alive. Primitive values are left as they are.
+     */
+    public void clearObjectsInRow(int row) {
+        for (Column c : columns) {
+            if (c instanceof ObjectColumn objects) {
+                objects.values()[row] = null;
+            }
+        }
     }
 
     /** Empties the batch for reuse: no rows, no filtered bits, no retained object references. */

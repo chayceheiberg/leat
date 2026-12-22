@@ -72,12 +72,12 @@ public final class Schema {
     /**
      * Returns the position of the named field.
      *
-     * @throws IllegalArgumentException if there is no such field
+     * @throws SchemaException if there is no such field
      */
     public int indexOf(String name) {
         Integer index = indexByName.get(name);
         if (index == null) {
-            throw new IllegalArgumentException("no field named '" + name + "' in " + this);
+            throw new SchemaException("no field named '" + name + "' in " + this);
         }
         return index;
     }

@@ -51,6 +51,9 @@ public final class BatchPool {
      * @param maxIdle the most released batches to keep for reuse
      */
     public BatchPool(Schema schema, int capacity, int maxIdle) {
+        if (schema == null) {
+            throw new IllegalArgumentException("schema is required");
+        }
         if (capacity <= 0) {
             throw new IllegalArgumentException("capacity must be positive: " + capacity);
         }

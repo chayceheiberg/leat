@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import dev.leat.batch.Batch;
 import dev.leat.batch.BatchPool;
 import dev.leat.batch.Schema;
+import dev.leat.batch.SchemaException;
 import dev.leat.time.EventKind;
 import dev.leat.time.Validity;
 import java.util.ArrayList;
@@ -295,7 +296,12 @@ class UnionTest {
         wire(union);
         Batch other = Batch.create(Schema.builder().addLong("x").build(), 4);
 
-        assertThrows(IllegalArgumentException.class, () -> union.left().onBatch(other));
+        assertThrows(SchemaException.class, () -> union.left().onBatch(other));
+    }
+
+    @Test
+    void rejectsANullSchema() {
+        assertThrows(IllegalArgumentException.class, () -> Union.of(null));
     }
 
     @Test
