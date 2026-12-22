@@ -15,36 +15,11 @@
  */
 package dev.leat.operator;
 
-import dev.leat.batch.Batch;
-
 /**
- * Base class for an operator: it receives batches and passes results to one downstream receiver.
+ * Base class for an operator with one input: it receives batches and passes results to one
+ * downstream receiver.
  *
  * <p>Operators are push-based. An operator is driven by its upstream calling {@link #onBatch}, and
  * calls {@link #emit} to send output on. An operator instance is used by one thread at a time.
  */
-public abstract class Operator implements Receiver {
-
-    private Receiver downstream;
-
-    /**
-     * Sets where this operator sends its output, and returns {@code next} so calls can be chained:
-     * {@code where.connect(select).connect(sink)}.
-     */
-    public final <R extends Receiver> R connect(R next) {
-        this.downstream = next;
-        return next;
-    }
-
-    /**
-     * Sends a batch downstream, giving up ownership of it.
-     *
-     * @throws IllegalStateException if nothing is connected
-     */
-    protected final void emit(Batch batch) {
-        if (downstream == null) {
-            throw new IllegalStateException(getClass().getSimpleName() + " has no downstream receiver");
-        }
-        downstream.onBatch(batch);
-    }
-}
+public abstract class Operator extends Emitter implements Receiver {}
