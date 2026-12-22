@@ -25,7 +25,7 @@ import dev.leat.time.EventKind;
  * <p>Filtering sets bits in the batch's bit vector; no data is copied or moved. Rows that were
  * already filtered out upstream are not tested again. Watermark rows are never filtered, because
  * downstream operators need them to make progress. A batch whose rows are all filtered out is not
- * forwarded.
+ * forwarded; it is released instead.
  */
 public final class Where extends Operator {
 
@@ -50,6 +50,8 @@ public final class Where extends Operator {
         }
         if (filtered.cardinality() < count) {
             emit(batch);
+        } else {
+            batch.release();
         }
     }
 }

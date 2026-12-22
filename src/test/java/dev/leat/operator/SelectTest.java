@@ -22,11 +22,15 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.leat.batch.Batch;
+import dev.leat.batch.BatchPool;
 import dev.leat.batch.ColumnType;
 import dev.leat.batch.Schema;
 import dev.leat.time.EventKind;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
@@ -176,6 +180,52 @@ class SelectTest {
     void rejectsUnknownColumnsAndDuplicateOutputNames() {
         assertThrows(IllegalArgumentException.class, () -> Select.from(TRADES).column("nope"));
         assertThrows(IllegalArgumentException.class, () -> Select.from(TRADES).column("qty").column("price", "qty"));
+    }
+
+    @Test
+    void releasesItsInputBatch() {
+        BatchPool pool = new BatchPool(TRADES, 8, 4);
+        Batch in = pool.acquire();
+        add(in, 1, "A", 2.0, 50);
+        Select select = Select.from(TRADES).column("qty").build();
+        select.connect(new Collector());
+
+        select.onBatch(in);
+
+        assertEquals(1, pool.idle());
+    }
+
+    @Test
+    void reusesOutputBatchesWhenTheReceiverReleasesThem() {
+        Select select = Select.from(TRADES).column("qty").build();
+        Set<Batch> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        select.connect(batch -> {
+            seen.add(batch);
+            batch.release();
+        });
+
+        for (int i = 0; i < 100; i++) {
+            select.onBatch(trades());
+        }
+
+        assertEquals(1, seen.size());
+    }
+
+    @Test
+    void reusedOutputBatchesDoNotLeakEarlierRows() {
+        Select select = Select.from(TRADES).column("symbol").build();
+        List<Integer> counts = new ArrayList<>();
+        select.connect(batch -> {
+            counts.add(batch.count());
+            batch.release();
+        });
+        select.onBatch(trades()); // three rows
+        Batch one = Batch.create(TRADES, 8);
+        add(one, 9, "Z", 1.0, 1);
+
+        select.onBatch(one); // one row, into a recycled batch
+
+        assertEquals(List.of(3, 1), counts);
     }
 
     @Test

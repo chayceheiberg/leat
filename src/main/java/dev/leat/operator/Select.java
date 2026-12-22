@@ -16,6 +16,7 @@
 package dev.leat.operator;
 
 import dev.leat.batch.Batch;
+import dev.leat.batch.BatchPool;
 import dev.leat.batch.BitVector;
 import dev.leat.batch.ColumnType;
 import dev.leat.batch.Schema;
@@ -30,7 +31,10 @@ import java.util.function.IntConsumer;
  * <p>Each input batch becomes a new output batch with the output schema. The rows are the same:
  * time columns, kinds, and filtered bits are copied unchanged, so a row filtered out upstream stays
  * filtered out. Payload values are computed only for live data rows. A filtered row's output values
- * are left unset, and watermark rows have no payload.
+ * are not written, so a reused batch may hold stale values there, and watermark rows have no payload.
+ *
+ * <p>Output batches come from a pool, and the input batch is released once its rows have been
+ * copied, so a steady stream reuses a few batches instead of allocating one per input batch.
  *
  * <p>Build one with {@link #from(Schema)}:
  *
@@ -86,8 +90,11 @@ public final class Select extends Operator {
         void project(Batch in, Batch out);
     }
 
+    private static final int MAX_IDLE_BATCHES = 16;
+
     private final Schema outputSchema;
     private final List<Projection> projections;
+    private BatchPool pool;
 
     private Select(Schema outputSchema, List<Projection> projections) {
         this.outputSchema = outputSchema;
@@ -106,13 +113,19 @@ public final class Select extends Operator {
 
     @Override
     public void onBatch(Batch in) {
-        Batch out = Batch.create(outputSchema, in.capacity());
+        if (pool == null || pool.capacity() != in.capacity()) {
+            pool = new BatchPool(outputSchema, in.capacity(), MAX_IDLE_BATCHES);
+        }
+        Batch out = pool.acquire();
         out.copyTimesAndFilterFrom(in);
         for (Projection p : projections) {
             p.project(in, out);
         }
+        in.release(); // this operator owns the input and is done with it
         if (out.filtered().cardinality() < out.count()) {
             emit(out);
+        } else {
+            out.release();
         }
     }
 

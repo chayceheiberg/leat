@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.leat.batch.Batch;
+import dev.leat.batch.BatchPool;
 import dev.leat.batch.Schema;
 import dev.leat.time.EventKind;
 import java.util.ArrayList;
@@ -149,6 +150,34 @@ class WhereTest {
         first.onBatch(batchOf(5));
 
         assertEquals(1, out.batches.size());
+    }
+
+    @Test
+    void releasesABatchItDrops() {
+        BatchPool pool = new BatchPool(SCHEMA, 16, 4);
+        Batch in = pool.acquire();
+        in.add(EventKind.INTERVAL, 1, 2);
+        in.intColumn(0).values()[0] = 1;
+        Where where = new Where(qtyAtLeast(1000));
+        where.connect(new Collector());
+
+        where.onBatch(in);
+
+        assertEquals(1, pool.idle());
+    }
+
+    @Test
+    void doesNotReleaseABatchItForwards() {
+        BatchPool pool = new BatchPool(SCHEMA, 16, 4);
+        Batch in = pool.acquire();
+        in.add(EventKind.INTERVAL, 1, 2);
+        in.intColumn(0).values()[0] = 5000;
+        Where where = new Where(qtyAtLeast(1000));
+        where.connect(new Collector());
+
+        where.onBatch(in);
+
+        assertEquals(0, pool.idle());
     }
 
     @Test
