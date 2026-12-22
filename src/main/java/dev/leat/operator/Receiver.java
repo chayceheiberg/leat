@@ -27,6 +27,11 @@ import dev.leat.batch.Batch;
  *
  * <p><b>Ownership.</b> A receiver owns a batch from the moment {@code onBatch} is called. It may
  * modify the batch, pass it on, or keep it, and the sender must not touch it again.
+ *
+ * <p><b>Release.</b> Whoever ends a batch's life calls {@link Batch#release()}: an operator that
+ * drops a batch or replaces it with a new one, or the final receiver once it has read the results.
+ * Releasing returns the batch to its pool for reuse. Using a batch after releasing it is a bug.
+ * A batch that is never released is not leaked; it is just garbage collected instead of reused.
  */
 @FunctionalInterface
 public interface Receiver {

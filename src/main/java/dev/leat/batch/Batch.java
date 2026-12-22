@@ -47,13 +47,16 @@ public final class Batch {
     private final byte[] kind;
     private final BitVector filtered;
     private final Column[] columns;
+    private final BatchPool pool;
+    private boolean released;
     private int count;
 
-    private Batch(Schema schema, int capacity) {
+    private Batch(Schema schema, int capacity, BatchPool pool) {
         if (capacity <= 0) {
             throw new IllegalArgumentException("capacity must be positive: " + capacity);
         }
         this.schema = schema;
+        this.pool = pool;
         this.capacity = capacity;
         this.syncTime = new long[capacity];
         this.otherTime = new long[capacity];
@@ -67,7 +70,38 @@ public final class Batch {
 
     /** Creates an empty batch for {@code schema} that can hold {@code capacity} rows. */
     public static Batch create(Schema schema, int capacity) {
-        return new Batch(schema, capacity);
+        return new Batch(schema, capacity, null);
+    }
+
+    /** Creates an empty batch that returns to {@code pool} when released. Used by {@link BatchPool}. */
+    static Batch createPooled(Schema schema, int capacity, BatchPool pool) {
+        return new Batch(schema, capacity, pool);
+    }
+
+    /** Marks a recycled batch as in use again. Used by {@link BatchPool}. */
+    void markAcquired() {
+        released = false;
+    }
+
+    /**
+     * Gives the batch back to the pool it came from, emptied and ready for reuse. The caller must not
+     * use the batch afterwards. A batch made with {@link #create} has no pool, and releasing it does
+     * nothing, so it is simply left to the garbage collector.
+     *
+     * <p>Whoever ends a batch's life calls this: an operator that drops it or replaces it with a new
+     * batch, or the final receiver once it has read the results.
+     *
+     * @throws IllegalStateException if the batch was already released
+     */
+    public void release() {
+        if (pool == null) {
+            return;
+        }
+        if (released) {
+            throw new IllegalStateException("batch released twice");
+        }
+        released = true;
+        pool.recycle(this);
     }
 
     private static Column newColumn(ColumnType type, int capacity) {
