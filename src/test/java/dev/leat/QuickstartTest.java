@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import dev.leat.batch.Schema;
 import dev.leat.ingest.IngestSettings;
 import dev.leat.ingest.LatePolicy;
+import dev.leat.ingest.RecordWriter;
 import dev.leat.ingest.RowWriter;
 import dev.leat.query.CompiledQuery;
 import dev.leat.query.Engine;
@@ -32,18 +33,13 @@ import org.junit.jupiter.api.Test;
 /** The example in the README and the user guide. If this changes, change them too. */
 class QuickstartTest {
 
+    record Trade(long ts, String symbol, double price, int qty) {}
+
     @Test
     void readmeExample() {
-        // 1. Describe the stream.
-        Schema trades = Schema.builder()
-                .addLong("ts")
-                .addObject("symbol", String.class)
-                .addDouble("price")
-                .addInt("qty")
-                .build();
-
+        // 1. Describe the stream with a record. Its components become the columns.
         Engine engine = new Engine().register(
-                StreamDef.of("trades", trades, TickUnit.MILLISECONDS).withDefaultTimeColumn("ts"));
+                StreamDef.of("trades", Trade.class, TickUnit.MILLISECONDS).withDefaultTimeColumn("ts"));
 
         // 2. Write a query and say where the results go.
         CompiledQuery query = engine.query("""
@@ -57,11 +53,11 @@ class QuickstartTest {
                 + " volume=" + row.getLong("volume") + " avg=" + row.getDouble("avg_price")));
 
         // 3. Push events.
-        RowWriter rows = engine.rows("trades");
-        rows.setLong("ts", 100).setObject("symbol", "ACME").setDouble("price", 10.0).setInt("qty", 5).append();
-        rows.setLong("ts", 400).setObject("symbol", "ACME").setDouble("price", 12.0).setInt("qty", 3).append();
-        rows.setLong("ts", 900).setObject("symbol", "ZED").setDouble("price", 7.5).setInt("qty", 1).append();
-        rows.setLong("ts", 1200).setObject("symbol", "ACME").setDouble("price", 11.0).setInt("qty", 2).append();
+        RecordWriter<Trade> trades = engine.writer("trades", Trade.class);
+        trades.append(new Trade(100, "ACME", 10.0, 5));
+        trades.append(new Trade(400, "ACME", 12.0, 3));
+        trades.append(new Trade(900, "ZED", 7.5, 1));
+        trades.append(new Trade(1200, "ACME", 11.0, 2));
 
         // 4. End the stream. Windows still open are emitted.
         engine.close();

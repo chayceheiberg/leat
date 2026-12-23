@@ -47,6 +47,14 @@ public record StreamDef(
         return new StreamDef(name, schema, tickUnit, Optional.empty(), IngestSettings.defaults());
     }
 
+    /**
+     * Creates a stream whose columns come from a record, with no default event-time column and
+     * default ingest settings. See {@link Schema#of(Class)} for the mapping.
+     */
+    public static StreamDef of(String name, Class<? extends Record> type, TickUnit tickUnit) {
+        return of(name, Schema.of(type), tickUnit);
+    }
+
     /** Returns a copy with a default event-time column. */
     public StreamDef withDefaultTimeColumn(String column) {
         return new StreamDef(name, schema, tickUnit, Optional.of(column), ingest);

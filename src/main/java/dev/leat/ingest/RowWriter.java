@@ -108,6 +108,11 @@ public final class RowWriter {
         });
     }
 
+    /** Returns the schema of the rows this writer takes. */
+    Schema schema() {
+        return schema;
+    }
+
     /** Sets a {@code LONG} column of the row being built. */
     public synchronized RowWriter setLong(int column, long value) {
         check(column, ColumnType.LONG);
