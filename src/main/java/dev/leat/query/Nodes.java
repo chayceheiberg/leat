@@ -16,7 +16,7 @@
 package dev.leat.query;
 
 import dev.leat.batch.Batch;
-import dev.leat.sql.BinaryOp;
+import dev.leat.internal.sql.BinaryOp;
 
 /** The kinds of {@link Node}. */
 final class Nodes {

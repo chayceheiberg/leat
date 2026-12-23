@@ -24,6 +24,9 @@ public final class Catalog {
 
     private final Map<String, StreamDef> streams = new HashMap<>();
 
+    /** Creates an empty catalog. */
+    public Catalog() {}
+
     /**
      * Registers a stream.
      *

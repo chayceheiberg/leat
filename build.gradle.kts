@@ -64,13 +64,6 @@ tasks.check {
     dependsOn(tasks.javadoc)
 }
 
-// A stable name for people who use the jar as a Java module, until there is a module-info.
-tasks.jar {
-    manifest {
-        attributes("Automatic-Module-Name" to "dev.leat")
-    }
-}
-
 mavenPublishing {
     // Uploads to the Central Portal and stops there. A person presses Publish in the portal, because
     // a published release can never be changed or removed.

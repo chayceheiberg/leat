@@ -15,7 +15,7 @@
  */
 package dev.leat.query;
 
-import dev.leat.sql.DurationLiteral;
+import dev.leat.internal.sql.DurationLiteral;
 import java.math.BigInteger;
 import java.util.OptionalLong;
 
@@ -45,7 +45,7 @@ public enum TickUnit {
      * or does not fit in a {@code long}. For example {@code 1500ms} is 1500 ticks of milliseconds,
      * but half a tick of seconds.
      */
-    public OptionalLong ticksIn(DurationLiteral duration) {
+    OptionalLong ticksIn(DurationLiteral duration) {
         BigInteger nanos = duration.toMillis().multiply(NANOS_PER_MILLI);
         BigInteger[] qr = nanos.divideAndRemainder(nanosPerTick);
         if (qr[1].signum() != 0 || qr[0].bitLength() > 63) {

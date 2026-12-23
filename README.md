@@ -163,6 +163,14 @@ Then copy the program above into your project and run it.
 - Running totals without a window. Aggregates need `TUMBLE`, `HOP` or `SESSION`.
 - A stable API. Expect changes until the first release.
 
+## Which parts are the API
+
+Most programs use `Engine`, `StreamDef`, `Row` and `Schema`, with `IngestSettings` and `LatePolicy`
+for late data. Those are the supported API. Raw batches (`Batch`, `Receiver`, `Engine.push`) are
+public for advanced use but may change before 1.0. Everything under `dev.leat.internal` is not
+exported from the Java module and is not part of the API. Code on the classpath can still reach it,
+so do not rely on it.
+
 ## Contributing and building
 
 ```

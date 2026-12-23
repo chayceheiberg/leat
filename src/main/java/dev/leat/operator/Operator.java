@@ -22,4 +22,8 @@ package dev.leat.operator;
  * <p>Operators are push-based. An operator is driven by its upstream calling {@link #onBatch}, and
  * calls {@link #emit} to send output on. An operator instance is used by one thread at a time.
  */
-public abstract class Operator extends Emitter implements Receiver {}
+public abstract class Operator extends Emitter implements Receiver {
+
+    /** For subclasses. */
+    protected Operator() {}
+}
