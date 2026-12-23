@@ -8,6 +8,18 @@ and read results out. For the query language itself (syntax, types, every error 
 Leat requires JDK 21. It is not published to a package repository yet, so for now build it from
 source (`./gradlew build`) and use the jar.
 
+**Contents:**
+[1. The idea](#1-the-idea-in-one-minute) ·
+[2. Describe a stream](#2-describe-a-stream) ·
+[3. Write a query and read results](#3-write-a-query-and-read-results) ·
+[4. Push events in](#4-push-events-in) ·
+[5. Several queries, joins, self-joins](#5-several-queries-joins-self-joins) ·
+[6. Time, slack, and late data](#6-time-slack-and-late-data) ·
+[7. Errors](#7-errors) ·
+[8. Current limits](#8-current-limits)
+
+New here? The [README](../README.md) has a complete first program to start from.
+
 ## 1. The idea in one minute
 
 A **stream** is a sequence of events, and each event has a timestamp *inside the data*. You
@@ -84,7 +96,8 @@ Things to know about results:
   windowed query uses it to say a window is final. Most callers ignore it.
 - **Window columns.** `window_start` and `window_end` are in the output only if you select them.
 - **No batches to manage.** The engine releases its batches itself, even if your handler throws.
-  Set `onRow` before you push any data.
+  Set `onRow` before you push any data: a query that produces a result with no handler fails with
+  "this query produced a result but has no output; call onRow(...) before pushing data".
 - **Order.** Results are in non-decreasing event-time order.
 - **Each window is emitted once**, when it is complete. There are no early or updated results.
 

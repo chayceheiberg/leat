@@ -35,6 +35,10 @@ class QuickstartTest {
 
     record Trade(long ts, String symbol, double price, int qty) {}
 
+    record Reading(long ts, String sensor, double celsius) {}
+
+    record Maintenance(long ts, String sensor, String note) {}
+
     @Test
     void readmeExample() {
         // 1. Describe the stream with a record. Its components become the columns.
@@ -99,5 +103,51 @@ class QuickstartTest {
 
         assertEquals(List.of("A 5.0 4.9"), matches);
         assertEquals(List.of("quote at 1"), tooLate);
+    }
+
+    /** The program at the top of the README, with its output collected instead of printed. */
+    @Test
+    void readmeFirstQuery() {
+        List<String> lines = new ArrayList<>();
+        try (Engine engine = new Engine()) {
+            engine.register(StreamDef.of("readings", Reading.class, TickUnit.MILLISECONDS)
+                    .withDefaultTimeColumn("ts"));
+            engine.query("""
+                    SELECT sensor, AVG(celsius) AS average, MAX(celsius) AS peak, window_start
+                    FROM readings
+                    GROUP BY sensor, TUMBLE(10s)
+                    """)
+                    .onRow(row -> lines.add(String.format("%-8s window starting at %5d ms: average %.1f, peak %.1f",
+                            row.getString("sensor"), row.getLong("window_start"),
+                            row.getDouble("average"), row.getDouble("peak"))));
+            var readings = engine.writer("readings", Reading.class);
+            readings.append(new Reading(1_000, "kitchen", 21.0));
+            readings.append(new Reading(4_000, "kitchen", 23.0));
+            readings.append(new Reading(6_000, "garage", 12.5));
+            readings.append(new Reading(12_000, "kitchen", 22.0));
+        }
+        assertEquals(List.of(
+                "kitchen  window starting at     0 ms: average 22.0, peak 23.0",
+                "garage   window starting at     0 ms: average 12.5, peak 12.5",
+                "kitchen  window starting at 10000 ms: average 22.0, peak 22.0"), lines);
+    }
+
+    /** Every query shown in the README's table must compile against these streams. */
+    @Test
+    void readmeQueryShapesCompile() {
+        try (Engine engine = new Engine()) {
+            engine.register(StreamDef.of("readings", Reading.class, TickUnit.MILLISECONDS).withDefaultTimeColumn("ts"))
+                    .register(StreamDef.of("maintenance", Maintenance.class, TickUnit.MILLISECONDS)
+                            .withDefaultTimeColumn("ts"));
+            for (String sql : List.of(
+                    "SELECT sensor, celsius * 9 / 5 + 32 AS fahrenheit FROM readings WHERE celsius > 30",
+                    "SELECT sensor, COUNT(*) AS n, AVG(celsius) AS average FROM readings GROUP BY sensor, TUMBLE(1m)",
+                    "SELECT sensor, MAX(celsius) AS peak, window_start FROM readings GROUP BY sensor, HOP(1m, 10s)",
+                    "SELECT sensor, COUNT(*) AS n, window_start, window_end FROM readings GROUP BY sensor, SESSION(30s)",
+                    "SELECT r.sensor, r.celsius, m.note FROM readings AS r JOIN maintenance AS m"
+                            + " ON r.sensor = m.sensor WITHIN 5m")) {
+                engine.query(sql).onRow(row -> {});
+            }
+        }
     }
 }

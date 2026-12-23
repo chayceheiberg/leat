@@ -52,6 +52,13 @@ public final class CompiledQuery {
         this.outputSchema = outputSchema;
         this.outputNames = List.copyOf(names);
         this.outputTypes = List.copyOf(types);
+        // Until the caller says where results go, fail with a message that says what to do, instead
+        // of an operator's "has no downstream receiver".
+        last.connect(batch -> {
+            batch.release();
+            throw new IllegalStateException(
+                    "this query produced a result but has no output; call onRow(...) before pushing data");
+        });
     }
 
     /**
