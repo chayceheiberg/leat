@@ -20,11 +20,14 @@ import dev.leat.batch.BatchPool;
 import dev.leat.batch.ColumnType;
 import dev.leat.batch.Schema;
 import dev.leat.batch.SchemaException;
+import dev.leat.operator.Receiver;
 import dev.leat.time.EventKind;
+import java.util.Objects;
 
 /**
- * Pushes single rows into an {@link Ingest} without building a {@link Batch} by hand. Get one from
- * {@link Ingest#rows()}.
+ * Pushes single rows into a {@link Receiver}, usually an {@link Ingest}, without building a
+ * {@link Batch} by hand. Get one from {@link Ingest#rows()}, or make one for any receiver with
+ * {@link #RowWriter(Receiver, Schema, int)}.
  *
  * <p>Fill the row with the typed setters, by column index or by name, then call {@link #append()}:
  * <pre>{@code
@@ -49,13 +52,20 @@ import dev.leat.time.EventKind;
  */
 public final class RowWriter {
 
-    private final Ingest target;
+    private final Receiver target;
     private final Schema schema;
     private final BatchPool pool;
     private Batch pending;
 
-    RowWriter(Ingest target, Schema schema, int capacity) {
-        this.target = target;
+    /**
+     * Creates a writer that sends batches of up to {@code capacity} rows to {@code target}. The
+     * target takes each batch and must release it when done, as every receiver does; the writer
+     * then reuses it.
+     *
+     * @throws IllegalArgumentException if {@code capacity} is not positive
+     */
+    public RowWriter(Receiver target, Schema schema, int capacity) {
+        this.target = Objects.requireNonNull(target, "target");
         this.schema = schema;
         this.pool = new BatchPool(schema, capacity, 2);
     }
