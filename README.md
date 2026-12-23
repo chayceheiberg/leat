@@ -49,7 +49,6 @@ RowWriter rows = engine.rows("trades");
 rows.setLong("ts", 100).setObject("symbol", "ACME").setDouble("price", 10.0).setInt("qty", 5).append();
 rows.setLong("ts", 400).setObject("symbol", "ACME").setDouble("price", 12.0).setInt("qty", 3).append();
 rows.setLong("ts", 1200).setObject("symbol", "ACME").setDouble("price", 11.0).setInt("qty", 2).append();
-rows.flush();
 
 engine.close(); // ends the stream: open windows are emitted
 ```

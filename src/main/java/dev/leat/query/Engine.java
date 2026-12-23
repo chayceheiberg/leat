@@ -20,11 +20,17 @@ import dev.leat.batch.SchemaException;
 import dev.leat.ingest.Ingest;
 import dev.leat.ingest.RowWriter;
 import dev.leat.operator.Receiver;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Owns the registered streams and the queries that read them, so data is pushed once per stream
@@ -43,6 +49,12 @@ import java.util.Map;
  * a pushed batch is copied for every reader but one. A query only sees data pushed after it was
  * added. A stream joined with itself is read twice and gets two copies.
  *
+ * <p><b>Batching.</b> {@link #rows(String)} writers collect rows into batches, so callers never
+ * flush. A batch is sent when it fills, when a watermark is written, and when the engine closes.
+ * Results depend only on event time, so when a batch is sent never changes them. A feed that is
+ * slow, though, would leave rows waiting until one of those happens; {@link #maxDelay(Duration)}
+ * sends a partial batch once it has waited too long, using one background thread.
+ *
  * <p>If a stream's late policy is {@code SIDE_OUTPUT}, each query reading it needs its own
  * {@link CompiledQuery#lateOutput(Receiver) lateOutput}, because lateness depends on the query's
  * event-time column. Call it before pushing data. {@link #rows(String)} gives a writer for pushing
@@ -59,7 +71,12 @@ public final class Engine implements AutoCloseable {
     private final Map<String, StreamDef> streams = new HashMap<>();
     private final Map<String, List<Ingest>> readers = new HashMap<>();
     private final Map<CompiledQuery, Boolean> queries = new IdentityHashMap<>();
+    private final List<RowWriter.Control> writers = new CopyOnWriteArrayList<>();
+    private final AtomicReference<Throwable> backgroundFailure = new AtomicReference<>();
+    private boolean closing;
     private boolean closed;
+    private ScheduledExecutorService timer;
+    private volatile Thread timerThread;
 
     /**
      * Registers a stream.
@@ -121,6 +138,9 @@ public final class Engine implements AutoCloseable {
      */
     public synchronized void push(String stream, Batch batch) {
         checkOpen();
+        if (Thread.currentThread() != timerThread) {
+            rethrowBackgroundFailure();
+        }
         StreamDef def = streams.get(stream);
         if (def == null) {
             throw new IllegalArgumentException("no stream called '" + stream + "'");
@@ -142,8 +162,9 @@ public final class Engine implements AutoCloseable {
 
     /**
      * Returns a writer that pushes single rows into {@code stream}, as if by {@link #push}. The
-     * writer collects rows into batches of the stream's batch size, so call its {@code flush()} when
-     * you want them delivered. Source watermarks written with it reach every reading query.
+     * writer collects rows into batches of the stream's batch size and the engine sends them on: when
+     * a batch fills, when a watermark is written, when the engine closes, and, if set, after
+     * {@link #maxDelay(Duration)}. Source watermarks written with it reach every reading query.
      *
      * @throws IllegalArgumentException if the stream is not registered
      */
@@ -152,21 +173,103 @@ public final class Engine implements AutoCloseable {
         if (def == null) {
             throw new IllegalArgumentException("no stream called '" + stream + "'");
         }
-        return new RowWriter(batch -> push(stream, batch), def.schema(), def.ingest().batchSize());
+        return new RowWriter(batch -> push(stream, batch), def.schema(), def.ingest().batchSize(), writers::add);
     }
 
-    /** Ends every query, emitting what each still holds. Closing twice does nothing. */
+    /**
+     * Makes the engine send a writer's partial batch once its oldest row has waited {@code delay},
+     * so a slow feed does not sit unseen until a batch fills. Off by default. A batch is checked
+     * about twice per {@code delay}, so rows may wait up to half as long again. It starts one daemon
+     * thread, stopped by {@link #close()}.
+     *
+     * <p>This makes the moment of delivery depend on the clock, so repeated runs may split batches
+     * differently. Results do not change, because they depend only on event time. A failure on the
+     * background thread, such as a late row under the {@code FAIL} policy, is thrown from the next
+     * {@code push} or from {@code close}.
+     *
+     * @throws IllegalArgumentException if {@code delay} is not positive
+     * @throws IllegalStateException if the delay was already set or the engine is closed
+     */
+    public synchronized Engine maxDelay(Duration delay) {
+        checkOpen();
+        if (delay.isNegative() || delay.isZero()) {
+            throw new IllegalArgumentException("max delay must be positive: " + delay);
+        }
+        if (timer != null) {
+            throw new IllegalStateException("max delay is already set");
+        }
+        long nanos = delay.toNanos();
+        long period = Math.max(TimeUnit.MILLISECONDS.toNanos(1), nanos / 2);
+        timer = Executors.newSingleThreadScheduledExecutor(task -> {
+            Thread thread = new Thread(task, "leat-engine-flush");
+            thread.setDaemon(true);
+            timerThread = thread;
+            return thread;
+        });
+        timer.scheduleWithFixedDelay(() -> flushOlderThan(nanos), period, period, TimeUnit.NANOSECONDS);
+        return this;
+    }
+
+    private void flushOlderThan(long nanos) {
+        for (RowWriter.Control writer : writers) {
+            try {
+                writer.flushIfOlderThan(nanos);
+            } catch (RuntimeException e) {
+                backgroundFailure.compareAndSet(null, e);
+            }
+        }
+    }
+
+    private void rethrowBackgroundFailure() {
+        Throwable failure = backgroundFailure.getAndSet(null);
+        if (failure != null) {
+            throw new IllegalStateException("sending a delayed batch failed", failure);
+        }
+    }
+
+    /**
+     * Sends what the writers still hold, then ends every query, emitting what each still holds.
+     * Closing twice does nothing.
+     */
     @Override
-    public synchronized void close() {
-        if (closed) {
-            return;
+    public void close() {
+        synchronized (this) {
+            if (closing) {
+                return;
+            }
+            closing = true;
         }
-        closed = true;
-        for (CompiledQuery query : new ArrayList<>(queries.keySet())) {
-            query.close();
+        // Writers first, and without holding this lock: a writer takes its own lock and then ours
+        // when it sends a batch, so taking ours first could deadlock.
+        RuntimeException error = null;
+        for (RowWriter.Control writer : writers) {
+            try {
+                writer.flush();
+            } catch (RuntimeException e) {
+                if (error == null) {
+                    error = e;
+                } else {
+                    error.addSuppressed(e);
+                }
+            }
         }
-        queries.clear();
-        readers.values().forEach(List::clear);
+        ScheduledExecutorService stopTimer;
+        synchronized (this) {
+            closed = true;
+            for (CompiledQuery query : new ArrayList<>(queries.keySet())) {
+                query.close();
+            }
+            queries.clear();
+            readers.values().forEach(List::clear);
+            stopTimer = timer;
+        }
+        if (stopTimer != null) {
+            stopTimer.shutdownNow();
+        }
+        if (error != null) {
+            throw error;
+        }
+        rethrowBackgroundFailure();
     }
 
     private void checkOpen() {

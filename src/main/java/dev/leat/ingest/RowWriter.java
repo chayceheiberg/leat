@@ -33,22 +33,23 @@ import java.util.Objects;
  * <pre>{@code
  * RowWriter rows = ingest.rows();
  * rows.setLong("ts", 1000).setInt("tag", 7).append();
- * rows.flush();
  * }</pre>
  * Every row starts from the defaults: zero, {@code false}, or {@code null}, whatever earlier rows
  * held. Only columns you set take other values. The setters
  * check the column's type and throw {@link SchemaException} on a mismatch. The writer collects rows
- * in an internal batch and sends it to the ingest when it is full, which is the ingest's batch size,
- * and when {@link #flush()} is called. Nothing is sent otherwise, so call {@code flush()} before
- * waiting on results and before closing the ingest.
+ * in an internal batch and sends it on when it is full, which is the ingest's batch size, and when
+ * a {@linkplain #watermark(long) watermark} is written. Callers do not flush: whoever owns the writer
+ * sends what is left when the stream ends, and an {@code Engine} can also send partial batches that
+ * have waited too long.
  *
  * <p>A row becomes part of the stream only when {@link #append()} is called. Values set for a row
  * that is never appended are discarded.
  *
  * <p>{@link #watermark(long)} adds a source watermark row, in order with the events.
  *
- * <p><b>Threads.</b> A writer has no locking of its own: use each writer from one thread at a time.
- * Sending to the ingest takes the ingest's lock, as for any input.
+ * <p><b>Threads.</b> The methods are synchronized so the owner can send partial batches from
+ * another thread, but build rows from one thread at a time: two threads setting values would mix
+ * their rows.
  */
 public final class RowWriter {
 
@@ -56,24 +57,61 @@ public final class RowWriter {
     private final Schema schema;
     private final BatchPool pool;
     private Batch pending;
+    private boolean rowInProgress;
+    private long oldestNanos;
 
     /**
-     * Creates a writer that sends batches of up to {@code capacity} rows to {@code target}. The
-     * target takes each batch and must release it when done, as every receiver does; the writer
-     * then reuses it.
+     * What the owner of a writer uses to send its partial batches. Callers of the writer never see
+     * this; whoever creates the writer passes in a registrar to receive it.
+     */
+    public interface Control {
+
+        /** Sends the rows collected so far. Values of a half-built row are discarded. */
+        void flush();
+
+        /**
+         * Sends the rows collected so far if the oldest has waited at least {@code nanos}. Does
+         * nothing while a row is half built.
+         */
+        void flushIfOlderThan(long nanos);
+    }
+
+    /**
+     * Creates a writer that sends batches of up to {@code capacity} rows to {@code target}, when a
+     * batch fills and when a watermark is written. The target takes each batch and must release it
+     * when done, as every receiver does; the writer then reuses it.
      *
      * @throws IllegalArgumentException if {@code capacity} is not positive
      */
     public RowWriter(Receiver target, Schema schema, int capacity) {
+        this(target, schema, capacity, control -> {});
+    }
+
+    /**
+     * Like {@link #RowWriter(Receiver, Schema, int)}, and also hands {@code owner} a {@link Control}
+     * so it can send partial batches, for example when the stream ends or has waited too long.
+     */
+    public RowWriter(Receiver target, Schema schema, int capacity, java.util.function.Consumer<Control> owner) {
         this.target = Objects.requireNonNull(target, "target");
         this.schema = schema;
         this.pool = new BatchPool(schema, capacity, 2);
+        owner.accept(new Control() {
+            @Override
+            public void flush() {
+                RowWriter.this.flush();
+            }
+
+            @Override
+            public void flushIfOlderThan(long nanos) {
+                RowWriter.this.flushIfOlderThan(nanos);
+            }
+        });
     }
 
     /** Sets a {@code LONG} column of the row being built. */
-    public RowWriter setLong(int column, long value) {
+    public synchronized RowWriter setLong(int column, long value) {
         check(column, ColumnType.LONG);
-        batch().longColumn(column).values()[batch().count()] = value;
+        rowBatch().longColumn(column).values()[pending.count()] = value;
         return this;
     }
 
@@ -83,9 +121,9 @@ public final class RowWriter {
     }
 
     /** Sets an {@code INT} column of the row being built. */
-    public RowWriter setInt(int column, int value) {
+    public synchronized RowWriter setInt(int column, int value) {
         check(column, ColumnType.INT);
-        batch().intColumn(column).values()[batch().count()] = value;
+        rowBatch().intColumn(column).values()[pending.count()] = value;
         return this;
     }
 
@@ -95,9 +133,9 @@ public final class RowWriter {
     }
 
     /** Sets a {@code DOUBLE} column of the row being built. */
-    public RowWriter setDouble(int column, double value) {
+    public synchronized RowWriter setDouble(int column, double value) {
         check(column, ColumnType.DOUBLE);
-        batch().doubleColumn(column).values()[batch().count()] = value;
+        rowBatch().doubleColumn(column).values()[pending.count()] = value;
         return this;
     }
 
@@ -107,9 +145,9 @@ public final class RowWriter {
     }
 
     /** Sets a {@code BOOLEAN} column of the row being built. */
-    public RowWriter setBoolean(int column, boolean value) {
+    public synchronized RowWriter setBoolean(int column, boolean value) {
         check(column, ColumnType.BOOLEAN);
-        batch().booleanColumn(column).values()[batch().count()] = value;
+        rowBatch().booleanColumn(column).values()[pending.count()] = value;
         return this;
     }
 
@@ -124,13 +162,13 @@ public final class RowWriter {
      * @param value the value, or null; otherwise it must be an instance of the column's declared class
      * @throws SchemaException if the column is not an object column or the value has the wrong class
      */
-    public RowWriter setObject(int column, Object value) {
+    public synchronized RowWriter setObject(int column, Object value) {
         check(column, ColumnType.OBJECT);
         if (value != null && !schema.javaType(column).isInstance(value)) {
             throw new SchemaException("column '" + schema.name(column) + "' holds " + schema.javaType(column).getName()
                     + ", not " + value.getClass().getName());
         }
-        batch().objectColumn(column).values()[batch().count()] = value;
+        rowBatch().objectColumn(column).values()[pending.count()] = value;
         return this;
     }
 
@@ -143,8 +181,9 @@ public final class RowWriter {
      * Finishes the row being built and starts a new one. Sends the batch to the ingest if it is now
      * full.
      */
-    public void append() {
+    public synchronized void append() {
         batch().add(EventKind.INTERVAL, 0, 0);
+        rowFinished();
         startNextRow();
     }
 
@@ -152,18 +191,51 @@ public final class RowWriter {
      * Adds a source watermark: a promise that no later row has an event time below {@code time}. See
      * {@link Ingest}. Any values set for the current row are discarded.
      */
-    public void watermark(long time) {
+    public synchronized void watermark(long time) {
         batch().add(EventKind.WATERMARK, time, 0);
+        rowFinished();
         startNextRow();
+        flush();
     }
 
-    /** Sends the rows collected so far, if any, to the ingest. */
-    public void flush() {
+    /**
+     * Sends the rows collected so far, if any. Values set for a row that was not appended are
+     * discarded. Not public: the owner of the writer decides when partial batches go out.
+     */
+    synchronized void flush() {
         if (pending != null && pending.count() > 0) {
             Batch b = pending;
             pending = null;
+            rowInProgress = false;
             target.onBatch(b);
         }
+    }
+
+    /**
+     * Sends the rows collected so far if the oldest has waited at least {@code nanos}, unless a row
+     * is half built, which would lose its values; that case waits for the next call.
+     */
+    private synchronized void flushIfOlderThan(long nanos) {
+        if (rowInProgress || pending == null || pending.count() == 0) {
+            return;
+        }
+        if (System.nanoTime() - oldestNanos >= nanos) {
+            flush();
+        }
+    }
+
+    /** Records that a row was added to the batch, for the age of the oldest unsent row. */
+    private void rowFinished() {
+        rowInProgress = false;
+        if (pending.count() == 1) {
+            oldestNanos = System.nanoTime();
+        }
+    }
+
+    /** Returns the batch for setting a value, and notes that a row is being built. */
+    private Batch rowBatch() {
+        rowInProgress = true;
+        return batch();
     }
 
     /** Sends the batch if it is full, otherwise resets the slot of the next row to the defaults. */

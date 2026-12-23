@@ -79,7 +79,6 @@ class QuickstartTest {
         rows.setLong("ts", 400).setObject("symbol", "ACME").setDouble("price", 12.0).setInt("qty", 3).append();
         rows.setLong("ts", 900).setObject("symbol", "ZED").setDouble("price", 7.5).setInt("qty", 1).append();
         rows.setLong("ts", 1200).setObject("symbol", "ACME").setDouble("price", 11.0).setInt("qty", 2).append();
-        rows.flush();
 
         // 4. End the stream. Windows still open are emitted.
         engine.close();
@@ -129,8 +128,6 @@ class QuickstartTest {
         q.setLong("ts", 9).setObject("symbol", "A").setDouble("bid", 4.9).append();
         q.setLong("ts", 13).setObject("symbol", "A").setDouble("bid", 5.1).append();
         q.setLong("ts", 1).setObject("symbol", "A").setDouble("bid", 0.1).append(); // 12 behind: too late
-        t.flush();
-        q.flush();
         engine.close();
 
         assertEquals(List.of("A 5.0 4.9"), matches);

@@ -92,14 +92,26 @@ There are two ways. Both end up in the same place.
 RowWriter rows = engine.rows("trades");
 rows.setLong("ts", 100).setObject("symbol", "ACME").setDouble("price", 10.0).setInt("qty", 5).append();
 rows.setLong("ts", 400).setObject("symbol", "ACME").setDouble("price", 12.0).setInt("qty", 3).append();
-rows.flush();
 ```
 
 Setters check the column type and throw `SchemaException` on a mismatch. Any column you do not
-set is `0`, `false`, or `null` for that row. The writer collects rows into a batch and sends it
-when it is full or when you call `flush()`; nothing is sent otherwise, so flush before you wait for
-results and before you close. `rows.watermark(t)` adds a watermark row that you, the source, are
-promising (section 6).
+set is `0`, `false`, or `null` for that row. `rows.watermark(t)` adds a watermark row that you, the
+source, are promising (section 6).
+
+There is no flush. The writer collects rows into a batch and the engine sends it on when the batch
+fills, when you write a watermark, and when you close the engine. Delivery time never changes the
+results, which depend only on event time. It does change when you *see* them: on a slow live feed,
+a half-full batch can sit for a long time. For that, tell the engine how long a row may wait:
+
+```java
+Engine engine = new Engine().maxDelay(Duration.ofMillis(50));
+```
+
+The engine then sends any partial batch whose oldest row has waited that long (checked about twice
+per delay), using one background daemon thread that `close()` stops. It is off by default, because
+it makes the moment of delivery depend on the clock, so two runs may split batches differently. A
+failure on that thread, such as a late row under the `FAIL` policy, is thrown from the next `push`
+or from `close()`. A row you are still setting is never sent half built.
 
 **Whole batches**, which is faster when you already have columnar data:
 
@@ -119,8 +131,8 @@ Use one thread at a time for each stream. The engine's methods are synchronized,
 threads may add queries or push to different streams, but two threads pushing to one stream would
 interleave their data.
 
-When the stream is over, call `engine.close()`. Every window still open is emitted, then a final
-watermark. Closing twice does nothing.
+When the stream is over, call `engine.close()`. It sends what the writers still hold, emits every
+window still open, then a final watermark. Closing twice does nothing.
 
 ## 5. Several queries, joins, self-joins
 

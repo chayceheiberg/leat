@@ -24,6 +24,8 @@ import dev.leat.operator.Operator;
 import dev.leat.operator.Receiver;
 import dev.leat.time.EventKind;
 import dev.leat.time.Validity;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * The first operator of a pipeline. It turns raw rows into what every other operator expects:
@@ -95,6 +97,7 @@ public final class Ingest extends Operator implements AutoCloseable {
     private long sourceWatermark = Long.MIN_VALUE;
     private long lastWatermark = Long.MIN_VALUE;
     private volatile long lateCount;
+    private final List<RowWriter.Control> writers = new CopyOnWriteArrayList<>();
     private boolean closed;
 
     /**
@@ -141,10 +144,11 @@ public final class Ingest extends Operator implements AutoCloseable {
 
     /**
      * Returns a new writer for pushing single rows into this stage. See {@link RowWriter}. Each call
-     * returns an independent writer with its own pending batch.
+     * returns an independent writer with its own pending batch. The writer sends a batch when it
+     * fills and when it writes a watermark, and {@link #close()} sends what it still holds.
      */
     public RowWriter rows() {
-        return new RowWriter(this, schema, pool.capacity());
+        return new RowWriter(this, schema, pool.capacity(), writers::add);
     }
 
     /** Returns how many rows arrived late: dropped, or sent to the side output. */
@@ -210,7 +214,16 @@ public final class Ingest extends Operator implements AutoCloseable {
      * {@link Validity#FOREVER}. Closing twice does nothing.
      */
     @Override
-    public synchronized void close() {
+    public void close() {
+        // Send what the row writers still hold first, without holding this lock: a writer takes its
+        // own lock and then ours, so taking ours first could deadlock.
+        for (RowWriter.Control writer : writers) {
+            writer.flush();
+        }
+        closeNow();
+    }
+
+    private synchronized void closeNow() {
         if (closed) {
             return;
         }
