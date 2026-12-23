@@ -211,11 +211,8 @@ class IngestTest {
     }
 
     @Test
-    void rejectsWatermarkRowsAndHugeTimes() {
+    void rejectsHugeTimesAndWrongSchemas() {
         Ingest in = ingest(IngestSettings.defaults(), new Recorder());
-        Batch wm = Batch.create(SCHEMA, 2);
-        wm.add(EventKind.WATERMARK, 5, 0);
-        assertThrows(IllegalArgumentException.class, () -> in.onBatch(wm));
         assertThrows(IllegalArgumentException.class, () -> in.onBatch(raw(Long.MAX_VALUE)));
         Schema other = Schema.builder().addLong("ts").build();
         assertThrows(SchemaException.class, () -> in.onBatch(Batch.create(other, 2)));
@@ -354,6 +351,363 @@ class IngestTest {
             }
             assertEquals(n, seen + in.lateCount(), "seed " + seed);
             assertEquals(0, in.lateCount(), "disorder is within slack, nothing is late; seed " + seed);
+        }
+    }
+
+    // ---- source watermarks ----
+
+    /** Raw input made of times, where a negative value -t stands for a source watermark at t. */
+    private static Batch rawWm(long... items) {
+        Batch b = Batch.create(SCHEMA, Math.max(items.length, 1));
+        for (int i = 0; i < items.length; i++) {
+            if (items[i] < 0) {
+                b.add(EventKind.WATERMARK, -items[i], 0);
+            } else {
+                int row = b.add(EventKind.INTERVAL, 0, 0);
+                b.longColumn(0).values()[row] = items[i];
+                b.intColumn(1).values()[row] = i;
+            }
+        }
+        return b;
+    }
+
+    @Test
+    void sourceWatermarkReleasesBufferedRows() {
+        Recorder out = new Recorder();
+        Ingest in = ingest(IngestSettings.defaults().withSlack(100), out);
+        in.onBatch(raw(30, 10, 20));
+        assertEquals(List.of("W-70"), out.rows);
+        in.onBatch(rawWm(-25));
+        assertEquals(List.of("W-70", "10:1", "20:2", "W25"), out.rows);
+    }
+
+    @Test
+    void sourceWatermarkMakesLaterRowsLateAcrossAndWithinBatches() {
+        Recorder out = new Recorder();
+        Ingest in = ingest(IngestSettings.defaults().withSlack(100), out);
+        // 5 is before the watermark in the batch: accepted. 8 is after it: late.
+        in.onBatch(rawWm(5, -10, 8, 12));
+        assertEquals(1, in.lateCount());
+        in.onBatch(raw(9));
+        assertEquals(2, in.lateCount());
+        in.close();
+        assertEquals(List.of("5:0", "W10", "12:3", "W" + END), out.rows);
+    }
+
+    @Test
+    void sourceWatermarkBehindTheEffectiveOneChangesNothing() {
+        Recorder out = new Recorder();
+        Ingest in = ingest(IngestSettings.defaults(), out);
+        in.onBatch(raw(10));
+        in.onBatch(rawWm(-3));
+        assertEquals(List.of("W10"), out.rows);
+        assertEquals(0, in.lateCount());
+    }
+
+    @Test
+    void dataWatermarkStillAdvancesPastTheSourceWatermark() {
+        Recorder out = new Recorder();
+        Ingest in = ingest(IngestSettings.defaults().withSlack(2), out);
+        in.onBatch(rawWm(-10));
+        in.onBatch(raw(20));
+        assertEquals(List.of("W10", "W18"), out.rows);
+    }
+
+    @Test
+    void foreverSourceWatermarkEndsTheStream() {
+        Recorder out = new Recorder();
+        Ingest in = ingest(IngestSettings.defaults().withSlack(100), out);
+        in.onBatch(raw(30, 10));
+        Batch b = rawWm(20, -END, 40);
+        in.onBatch(b);
+        assertEquals(1, in.lateCount()); // 40 is after the end
+        assertEquals(List.of("W-70", "10:1", "20:0", "30:0", "W" + END), out.rows.subList(0, 5));
+        assertThrows(IllegalStateException.class, () -> in.onBatch(raw(1)));
+        int size = out.rows.size();
+        in.close();
+        assertEquals(size, out.rows.size());
+        assertThrows(IllegalStateException.class, () -> in.onBatch(raw(1)));
+    }
+
+    @Test
+    void sourceWatermarkOnItsOwnWorksWithoutAnyRows() {
+        Recorder out = new Recorder();
+        Ingest in = ingest(IngestSettings.defaults(), out);
+        in.onBatch(rawWm(-7));
+        assertEquals(List.of("W7"), out.rows);
+    }
+
+    @Test
+    void filteredSourceWatermarkIsIgnored() {
+        Recorder out = new Recorder();
+        Ingest in = ingest(IngestSettings.defaults(), out);
+        Batch b = rawWm(-7);
+        b.filtered().set(0);
+        in.onBatch(b);
+        assertEquals(List.of(), out.rows);
+    }
+
+    // ---- side output ----
+
+    /** Collects side-output rows as "t:tag", checking the shape of each. */
+    private static final class Late implements Receiver {
+        final List<String> rows = new ArrayList<>();
+        final List<Integer> batchSizes = new ArrayList<>();
+
+        @Override
+        public void onBatch(Batch batch) {
+            batchSizes.add(batch.count());
+            for (int r = 0; r < batch.count(); r++) {
+                long t = batch.syncTimes()[r];
+                assertEquals(EventKind.INTERVAL, batch.kind(r));
+                assertEquals(t + 1, batch.otherTimes()[r]);
+                assertEquals(t, batch.longColumn(0).values()[r]);
+                rows.add(t + ":" + batch.intColumn(1).values()[r]);
+            }
+            batch.release();
+        }
+    }
+
+    private static IngestSettings sideOutput() {
+        return IngestSettings.defaults().withLatePolicy(LatePolicy.SIDE_OUTPUT);
+    }
+
+    @Test
+    void sideOutputRequiresAReceiver() {
+        Ingest in = ingest(sideOutput(), new Recorder());
+        assertThrows(IllegalStateException.class, () -> in.onBatch(raw(1)));
+        assertThrows(IllegalArgumentException.class, () -> in.lateOutput(null));
+    }
+
+    @Test
+    void lateRowsGoToTheSideOutputInArrivalOrder() {
+        Recorder out = new Recorder();
+        Late late = new Late();
+        Ingest in = ingest(sideOutput().withSlack(2), out);
+        in.lateOutput(late);
+        in.onBatch(raw(10, 3, 9, 7, 8, 1, 3));
+        // Watermark 8: rows 3, 7, 1, 3 are late; 9 and 8 are not.
+        assertEquals(List.of("3:1", "7:3", "1:5", "3:6"), late.rows);
+        assertEquals(1, late.batchSizes.size());
+        in.onBatch(raw(2, 11));
+        assertEquals(List.of("3:1", "7:3", "1:5", "3:6", "2:0"), late.rows);
+        assertEquals(5, in.lateCount());
+        in.close();
+        assertEquals(List.of("W8", "8:4", "W9", "9:2", "10:0", "11:1", "W" + END), out.rows);
+    }
+
+    @Test
+    void sideOutputBatchesAreSplitAtBatchSize() {
+        Late late = new Late();
+        Ingest in = ingest(sideOutput().withBatchSize(2), new Recorder()).lateOutput(late);
+        in.onBatch(raw(10, 1, 2, 3, 4, 5));
+        assertEquals(List.of("1:1", "2:2", "3:3", "4:4", "5:5"), late.rows);
+        assertEquals(List.of(2, 2, 1), late.batchSizes);
+    }
+
+    @Test
+    void nothingIsSentToTheSideOutputWhenNothingIsLate() {
+        Late late = new Late();
+        Ingest in = ingest(sideOutput(), new Recorder()).lateOutput(late);
+        in.onBatch(raw(1, 2, 3));
+        in.close();
+        assertTrue(late.batchSizes.isEmpty());
+    }
+
+    @Test
+    void lateRowsWithObjectPayloadKeepIt() {
+        Schema schema = Schema.builder().addLong("ts").addObject("s", String.class).build();
+        List<Object> got = new ArrayList<>();
+        Ingest in = new Ingest(schema, "ts", sideOutput());
+        in.connect(b -> b.release());
+        in.lateOutput(b -> {
+            got.add(b.objectColumn(1).values()[0]);
+            b.release();
+        });
+        RowWriter w = in.rows();
+        w.setLong(0, 5).setObject(1, "keep").append();
+        w.setLong(0, 2).setObject(1, "me").append();
+        w.flush();
+        assertEquals(List.of("me"), got);
+    }
+
+    // ---- combination ----
+
+    @Test
+    void sourceWatermarkLateRowsGoToTheSideOutput() {
+        Recorder out = new Recorder();
+        Late late = new Late();
+        Ingest in = ingest(sideOutput().withSlack(100), out).lateOutput(late);
+        in.onBatch(rawWm(4, -10, 6, 12));
+        assertEquals(List.of("6:2"), late.rows);
+        in.onBatch(rawWm(-END, 50));
+        assertEquals(List.of("6:2", "50:1"), late.rows);
+        assertEquals(List.of("4:0", "W10", "12:3", "W" + END), out.rows);
+        assertEquals(2, in.lateCount());
+    }
+
+    @Test
+    void failPolicyAppliesToSourceWatermarks() {
+        Ingest in = ingest(IngestSettings.defaults().withLatePolicy(LatePolicy.FAIL), new Recorder());
+        assertThrows(LateEventException.class, () -> in.onBatch(rawWm(-10, 3)));
+    }
+
+    // ---- row writer ----
+
+    @Test
+    void rowWriterSendsOnFlushAndWhenFull() {
+        Recorder out = new Recorder();
+        Ingest in = ingest(IngestSettings.defaults().withBatchSize(2), out);
+        RowWriter w = in.rows();
+        w.setLong("ts", 1).setInt("tag", 10).append();
+        assertEquals(List.of(), out.rows); // buffered
+        w.setLong(0, 2).setInt(1, 20).append(); // full: sent
+        assertEquals(List.of("1:10", "W2"), out.rows);
+        w.setLong(0, 3).setInt(1, 30).append();
+        w.flush();
+        assertEquals(List.of("1:10", "W2", "2:20", "W3"), out.rows);
+        w.flush(); // nothing pending
+        in.close();
+        assertEquals(List.of("1:10", "W2", "2:20", "W3", "3:30", "W" + END), out.rows);
+    }
+
+    @Test
+    void rowWriterDefaultsAndAllTypes() {
+        Schema schema = Schema.builder().addLong("ts").addDouble("d").addBoolean("b").addObject("o", String.class).build();
+        List<String> got = new ArrayList<>();
+        Ingest in = new Ingest(schema, "ts", IngestSettings.defaults());
+        in.connect(batch -> {
+            for (int r = 0; r < batch.count(); r++) {
+                if (batch.kind(r) != EventKind.WATERMARK) {
+                    got.add(batch.doubleColumn(1).values()[r] + "/" + batch.booleanColumn(2).values()[r] + "/"
+                            + batch.objectColumn(3).values()[r]);
+                }
+            }
+            batch.release();
+        });
+        RowWriter w = in.rows();
+        w.setLong(0, 1).setDouble("d", 1.5).setBoolean("b", true).setObject("o", "x").append();
+        w.setLong(0, 2).append();
+        w.flush();
+        in.close();
+        assertEquals(List.of("1.5/true/x", "0.0/false/null"), got);
+    }
+
+    @Test
+    void rowWriterUnsetColumnsStartFromDefaultsEvenInReusedBatches() {
+        Schema schema = Schema.builder().addLong("ts").addDouble("d").addBoolean("b").addObject("o", String.class).build();
+        List<String> got = new ArrayList<>();
+        Ingest in = new Ingest(schema, "ts", IngestSettings.defaults().withBatchSize(2));
+        in.connect(batch -> {
+            for (int r = 0; r < batch.count(); r++) {
+                if (batch.kind(r) != EventKind.WATERMARK) {
+                    got.add(batch.syncTimes()[r] + ":" + batch.doubleColumn(1).values()[r] + "/"
+                            + batch.booleanColumn(2).values()[r] + "/" + batch.objectColumn(3).values()[r]);
+                }
+            }
+            batch.release();
+        });
+        RowWriter w = in.rows();
+        // The first two rows fill a batch, which is sent and recycled; the next two reuse it.
+        w.setLong(0, 1).setDouble(1, 1.5).setBoolean(2, true).setObject(3, "x").append();
+        w.setLong(0, 2).setDouble(1, 2.5).setBoolean(2, true).setObject(3, "y").append();
+        w.setLong(0, 3).append();
+        w.setLong(0, 4).setDouble(1, 9.5).append();
+        w.setLong(0, 5).append();
+        w.flush();
+        in.close();
+        assertEquals(List.of("1:1.5/true/x", "2:2.5/true/y", "3:0.0/false/null", "4:9.5/false/null",
+                "5:0.0/false/null"), got);
+    }
+
+    @Test
+    void rowWriterChecksTypes() {
+        RowWriter w = ingest(IngestSettings.defaults(), new Recorder()).rows();
+        assertThrows(SchemaException.class, () -> w.setInt("ts", 1));
+        assertThrows(SchemaException.class, () -> w.setLong("tag", 1));
+        assertThrows(SchemaException.class, () -> w.setDouble(0, 1));
+        assertThrows(SchemaException.class, () -> w.setObject(0, "x"));
+        assertThrows(SchemaException.class, () -> w.setLong(5, 1));
+        assertThrows(SchemaException.class, () -> w.setLong("nope", 1));
+        Schema schema = Schema.builder().addLong("ts").addObject("o", String.class).build();
+        RowWriter w2 = new Ingest(schema, "ts", IngestSettings.defaults()).rows();
+        assertThrows(SchemaException.class, () -> w2.setObject("o", 42));
+    }
+
+    @Test
+    void rowWriterSourceWatermarksAndLateRowsWork() {
+        Recorder out = new Recorder();
+        Late late = new Late();
+        Ingest in = ingest(sideOutput().withSlack(100), out).lateOutput(late);
+        RowWriter w = in.rows();
+        w.setLong(0, 5).setInt(1, 1).append();
+        w.watermark(10);
+        w.setLong(0, 7).setInt(1, 2).append();
+        w.setLong(0, 11).setInt(1, 3).append();
+        w.flush();
+        assertEquals(List.of("5:1", "W10"), out.rows);
+        assertEquals(List.of("7:2"), late.rows);
+        w.watermark(END);
+        w.flush();
+        assertEquals(List.of("5:1", "W10", "11:3", "W" + END), out.rows);
+    }
+
+    @Test
+    void rowWriterBatchesAreReusedAfterTheIngestReleasesThem() {
+        Recorder out = new Recorder();
+        Ingest in = ingest(IngestSettings.defaults().withBatchSize(4), out);
+        RowWriter w = in.rows();
+        for (int i = 0; i < 100; i++) {
+            w.setLong(0, i).setInt(1, i).append();
+        }
+        w.flush();
+        in.close();
+        assertEquals(100, out.rows.stream().filter(r -> !r.startsWith("W")).count());
+        assertEquals("99:99", out.rows.get(out.rows.size() - 2));
+    }
+
+    @Test
+    void randomizedCombinedRunConservesRows() {
+        for (long seed = 0; seed < 100; seed++) {
+            Random rnd = new Random(seed);
+            Recorder out = new Recorder();
+            Late late = new Late();
+            Ingest in = ingest(sideOutput().withSlack(rnd.nextInt(5)).withBatchSize(1 + rnd.nextInt(6)), out)
+                    .lateOutput(late);
+            RowWriter w = in.rows();
+            int sent = 0;
+            long clock = 0;
+            for (int i = 0; i < 300; i++) {
+                clock += rnd.nextInt(3);
+                if (rnd.nextInt(10) == 0) {
+                    w.watermark(clock - rnd.nextInt(6));
+                } else {
+                    w.setLong(0, Math.max(0, clock - rnd.nextInt(8))).setInt(1, i).append();
+                    sent++;
+                }
+                if (rnd.nextInt(7) == 0) {
+                    w.flush();
+                }
+            }
+            w.flush();
+            in.close();
+            long lastEvent = Long.MIN_VALUE;
+            long wm = Long.MIN_VALUE;
+            int events = 0;
+            for (String r : out.rows) {
+                if (r.startsWith("W")) {
+                    long v = Long.parseLong(r.substring(1));
+                    assertTrue(v > wm, "seed " + seed);
+                    wm = v;
+                } else {
+                    long t = Long.parseLong(r.substring(0, r.indexOf(':')));
+                    assertTrue(t >= lastEvent && t >= wm, "seed " + seed);
+                    lastEvent = t;
+                    events++;
+                }
+            }
+            assertEquals(sent, events + late.rows.size(), "seed " + seed);
+            assertEquals(late.rows.size(), in.lateCount(), "seed " + seed);
         }
     }
 }

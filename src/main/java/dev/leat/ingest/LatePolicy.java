@@ -20,5 +20,10 @@ public enum LatePolicy {
     /** Discard the row and count it. See {@link Ingest#lateCount()}. */
     DROP,
     /** Throw a {@link LateEventException}. */
-    FAIL
+    FAIL,
+    /**
+     * Send the row to the receiver given to {@link Ingest#lateOutput}, as a one-tick interval with
+     * its original payload, and count it. The receiver is required.
+     */
+    SIDE_OUTPUT
 }

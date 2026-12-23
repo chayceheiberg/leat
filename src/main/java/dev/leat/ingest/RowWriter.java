@@ -1,0 +1,201 @@
+/*
+ * Copyright 2026 The Leat Authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package dev.leat.ingest;
+
+import dev.leat.batch.Batch;
+import dev.leat.batch.BatchPool;
+import dev.leat.batch.ColumnType;
+import dev.leat.batch.Schema;
+import dev.leat.batch.SchemaException;
+import dev.leat.time.EventKind;
+
+/**
+ * Pushes single rows into an {@link Ingest} without building a {@link Batch} by hand. Get one from
+ * {@link Ingest#rows()}.
+ *
+ * <p>Fill the row with the typed setters, by column index or by name, then call {@link #append()}:
+ * <pre>{@code
+ * RowWriter rows = ingest.rows();
+ * rows.setLong("ts", 1000).setInt("tag", 7).append();
+ * rows.flush();
+ * }</pre>
+ * Every row starts from the defaults: zero, {@code false}, or {@code null}, whatever earlier rows
+ * held. Only columns you set take other values. The setters
+ * check the column's type and throw {@link SchemaException} on a mismatch. The writer collects rows
+ * in an internal batch and sends it to the ingest when it is full, which is the ingest's batch size,
+ * and when {@link #flush()} is called. Nothing is sent otherwise, so call {@code flush()} before
+ * waiting on results and before closing the ingest.
+ *
+ * <p>A row becomes part of the stream only when {@link #append()} is called. Values set for a row
+ * that is never appended are discarded.
+ *
+ * <p>{@link #watermark(long)} adds a source watermark row, in order with the events.
+ *
+ * <p><b>Threads.</b> A writer has no locking of its own: use each writer from one thread at a time.
+ * Sending to the ingest takes the ingest's lock, as for any input.
+ */
+public final class RowWriter {
+
+    private final Ingest target;
+    private final Schema schema;
+    private final BatchPool pool;
+    private Batch pending;
+
+    RowWriter(Ingest target, Schema schema, int capacity) {
+        this.target = target;
+        this.schema = schema;
+        this.pool = new BatchPool(schema, capacity, 2);
+    }
+
+    /** Sets a {@code LONG} column of the row being built. */
+    public RowWriter setLong(int column, long value) {
+        check(column, ColumnType.LONG);
+        batch().longColumn(column).values()[batch().count()] = value;
+        return this;
+    }
+
+    /** Sets a {@code LONG} column by name. */
+    public RowWriter setLong(String column, long value) {
+        return setLong(schema.indexOf(column), value);
+    }
+
+    /** Sets an {@code INT} column of the row being built. */
+    public RowWriter setInt(int column, int value) {
+        check(column, ColumnType.INT);
+        batch().intColumn(column).values()[batch().count()] = value;
+        return this;
+    }
+
+    /** Sets an {@code INT} column by name. */
+    public RowWriter setInt(String column, int value) {
+        return setInt(schema.indexOf(column), value);
+    }
+
+    /** Sets a {@code DOUBLE} column of the row being built. */
+    public RowWriter setDouble(int column, double value) {
+        check(column, ColumnType.DOUBLE);
+        batch().doubleColumn(column).values()[batch().count()] = value;
+        return this;
+    }
+
+    /** Sets a {@code DOUBLE} column by name. */
+    public RowWriter setDouble(String column, double value) {
+        return setDouble(schema.indexOf(column), value);
+    }
+
+    /** Sets a {@code BOOLEAN} column of the row being built. */
+    public RowWriter setBoolean(int column, boolean value) {
+        check(column, ColumnType.BOOLEAN);
+        batch().booleanColumn(column).values()[batch().count()] = value;
+        return this;
+    }
+
+    /** Sets a {@code BOOLEAN} column by name. */
+    public RowWriter setBoolean(String column, boolean value) {
+        return setBoolean(schema.indexOf(column), value);
+    }
+
+    /**
+     * Sets an {@code OBJECT} column of the row being built.
+     *
+     * @param value the value, or null; otherwise it must be an instance of the column's declared class
+     * @throws SchemaException if the column is not an object column or the value has the wrong class
+     */
+    public RowWriter setObject(int column, Object value) {
+        check(column, ColumnType.OBJECT);
+        if (value != null && !schema.javaType(column).isInstance(value)) {
+            throw new SchemaException("column '" + schema.name(column) + "' holds " + schema.javaType(column).getName()
+                    + ", not " + value.getClass().getName());
+        }
+        batch().objectColumn(column).values()[batch().count()] = value;
+        return this;
+    }
+
+    /** Sets an {@code OBJECT} column by name. */
+    public RowWriter setObject(String column, Object value) {
+        return setObject(schema.indexOf(column), value);
+    }
+
+    /**
+     * Finishes the row being built and starts a new one. Sends the batch to the ingest if it is now
+     * full.
+     */
+    public void append() {
+        batch().add(EventKind.INTERVAL, 0, 0);
+        startNextRow();
+    }
+
+    /**
+     * Adds a source watermark: a promise that no later row has an event time below {@code time}. See
+     * {@link Ingest}. Any values set for the current row are discarded.
+     */
+    public void watermark(long time) {
+        batch().add(EventKind.WATERMARK, time, 0);
+        startNextRow();
+    }
+
+    /** Sends the rows collected so far, if any, to the ingest. */
+    public void flush() {
+        if (pending != null && pending.count() > 0) {
+            Batch b = pending;
+            pending = null;
+            target.onBatch(b);
+        }
+    }
+
+    /** Sends the batch if it is full, otherwise resets the slot of the next row to the defaults. */
+    private void startNextRow() {
+        if (pending.isFull()) {
+            flush();
+        } else {
+            resetRow(pending, pending.count());
+        }
+    }
+
+    private Batch batch() {
+        if (pending == null) {
+            pending = pool.acquire();
+            resetRow(pending, 0);
+        }
+        return pending;
+    }
+
+    /**
+     * Sets every payload value of {@code row} to its default. A recycled batch still holds the values
+     * of the rows it carried before, because pooled batches do not clear primitive columns.
+     */
+    private void resetRow(Batch b, int row) {
+        for (int c = 0; c < schema.size(); c++) {
+            switch (schema.type(c)) {
+                case LONG -> b.longColumn(c).values()[row] = 0;
+                case INT -> b.intColumn(c).values()[row] = 0;
+                case DOUBLE -> b.doubleColumn(c).values()[row] = 0;
+                case BOOLEAN -> b.booleanColumn(c).values()[row] = false;
+                case OBJECT -> b.objectColumn(c).values()[row] = null;
+            }
+        }
+    }
+
+    private void check(int column, ColumnType expected) {
+        if (column < 0 || column >= schema.size()) {
+            throw new SchemaException("no column " + column + " in " + schema);
+        }
+        if (schema.type(column) != expected) {
+            throw new SchemaException(
+                    "column '" + schema.name(column) + "' is " + schema.type(column) + ", not " + expected);
+        }
+    }
+}
