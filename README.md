@@ -29,11 +29,10 @@ same for streams of events.
 ## Example
 
 ```java
-Schema trades = Schema.builder()
-        .addLong("ts").addObject("symbol", String.class).addDouble("price").addInt("qty").build();
+record Trade(long ts, String symbol, double price, int qty) {}
 
 Engine engine = new Engine().register(
-        StreamDef.of("trades", trades, TickUnit.MILLISECONDS).withDefaultTimeColumn("ts"));
+        StreamDef.of("trades", Trade.class, TickUnit.MILLISECONDS).withDefaultTimeColumn("ts"));
 
 CompiledQuery query = engine.query("""
         SELECT symbol, COUNT(*) AS n, SUM(qty) AS volume, AVG(price) AS avg_price, window_start
@@ -43,10 +42,10 @@ CompiledQuery query = engine.query("""
 query.onRow(row -> System.out.println(
         row.getString("symbol") + " " + row.getLong("n") + " " + row.getDouble("avg_price")));
 
-RowWriter rows = engine.rows("trades");
-rows.setLong("ts", 100).setObject("symbol", "ACME").setDouble("price", 10.0).setInt("qty", 5).append();
-rows.setLong("ts", 400).setObject("symbol", "ACME").setDouble("price", 12.0).setInt("qty", 3).append();
-rows.setLong("ts", 1200).setObject("symbol", "ACME").setDouble("price", 11.0).setInt("qty", 2).append();
+RecordWriter<Trade> trades = engine.writer("trades", Trade.class);
+trades.append(new Trade(100, "ACME", 10.0, 5));
+trades.append(new Trade(400, "ACME", 12.0, 3));
+trades.append(new Trade(1200, "ACME", 11.0, 2));
 
 engine.close(); // ends the stream: open windows are emitted
 ```

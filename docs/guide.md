@@ -21,6 +21,23 @@ unless something tells it that no earlier events are still coming. That somethin
 
 ## 2. Describe a stream
 
+The easiest way is a Java record. Its components become the columns, in order, with the same names:
+
+```java
+record Trade(long ts, String symbol, double price, int qty) {}
+
+Engine engine = new Engine().register(
+        StreamDef.of("trades", Trade.class, TickUnit.MILLISECONDS).withDefaultTimeColumn("ts"));
+```
+
+`long`, `int`, `double` and `boolean` components become columns of those types, and any other
+reference type, such as `String`, becomes an object column of that class. Boxed types (`Long`,
+`Integer`, ...) are rejected, because there are no nulls, and so are `short`, `byte`, `char` and
+`float`, which have no column type: widen them in the record. A record can be private; the library
+reads it by reflection once, when the writer is created.
+
+If there is no class to describe the data, build the schema by hand:
+
 ```java
 Schema trades = Schema.builder()
         .addLong("ts")
@@ -28,9 +45,7 @@ Schema trades = Schema.builder()
         .addDouble("price")
         .addInt("qty")
         .build();
-
-Engine engine = new Engine().register(
-        StreamDef.of("trades", trades, TickUnit.MILLISECONDS).withDefaultTimeColumn("ts"));
+StreamDef.of("trades", trades, TickUnit.MILLISECONDS);
 ```
 
 - **Column types** are `long`, `int`, `double`, `boolean`, and `object` (a class you name, such as
@@ -75,9 +90,21 @@ Things to know about results:
 
 ## 4. Push events in
 
-There are two ways. Both end up in the same place.
+There are three ways. All end up in the same place.
 
-**Rows, one at a time**, with a `RowWriter`:
+**Records**, if you described the stream with one. This is the shortest:
+
+```java
+RecordWriter<Trade> trades = engine.writer("trades", Trade.class);
+trades.append(new Trade(100, "ACME", 10.0, 5));
+trades.append(new Trade(400, "ACME", 12.0, 3));
+```
+
+The record's columns must be the stream's, or `writer` throws `SchemaException` naming both.
+`trades.watermark(t)` writes a source watermark. Everything below about batching and delays applies
+to record writers too.
+
+**Rows, one at a time**, with a `RowWriter`, which works for any schema:
 
 ```java
 RowWriter rows = engine.rows("trades");

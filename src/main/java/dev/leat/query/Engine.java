@@ -18,6 +18,7 @@ package dev.leat.query;
 import dev.leat.batch.Batch;
 import dev.leat.batch.SchemaException;
 import dev.leat.ingest.Ingest;
+import dev.leat.ingest.RecordWriter;
 import dev.leat.ingest.RowWriter;
 import dev.leat.operator.Receiver;
 import java.time.Duration;
@@ -181,6 +182,19 @@ public final class Engine implements AutoCloseable {
             throw new IllegalArgumentException("no stream called '" + stream + "'");
         }
         return new RowWriter(batch -> push(stream, batch), def.schema(), def.ingest().batchSize(), writers::add);
+    }
+
+    /**
+     * Returns a writer that takes records of {@code type} for {@code stream}, so a row is written with
+     * {@code writer.append(new Trade(...))}. The record's columns, from
+     * {@link dev.leat.batch.Schema#of(Class)}, must be the stream's. Batching works as for
+     * {@link #rows(String)}.
+     *
+     * @throws IllegalArgumentException if the stream is not registered
+     * @throws dev.leat.batch.SchemaException if the record does not match the stream's columns
+     */
+    public <T extends Record> RecordWriter<T> writer(String stream, Class<T> type) {
+        return RecordWriter.of(rows(stream), type);
     }
 
     /**

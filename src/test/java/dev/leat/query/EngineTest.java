@@ -24,6 +24,7 @@ import dev.leat.batch.Schema;
 import dev.leat.batch.SchemaException;
 import dev.leat.ingest.IngestSettings;
 import dev.leat.ingest.LatePolicy;
+import dev.leat.ingest.RecordWriter;
 import dev.leat.ingest.RowWriter;
 import dev.leat.operator.Receiver;
 import dev.leat.time.EventKind;
@@ -416,5 +417,33 @@ class EngineTest {
         w.setLong("ts", 2).setObject("symbol", "s").append();
         engine.close();
         assertEquals(List.of("b2"), late);
+    }
+
+    private record TickRow(long ts, long alt, String symbol, int v) {}
+
+    private record Wrong(long ts, String symbol) {}
+
+    @Test
+    void aStreamCanBeRegisteredFromARecordAndWrittenWithRecords() {
+        StreamDef def = StreamDef.of("ticks", TickRow.class, TickUnit.MILLISECONDS);
+        assertEquals(TICKS, def.schema());
+        Engine engine = new Engine().register(def.withDefaultTimeColumn("ts"));
+        List<String> out = new ArrayList<>();
+        engine.query("SELECT symbol, v FROM ticks WHERE v > 1")
+                .onRow(row -> out.add(row.getString("symbol") + row.getInt("v")));
+        RecordWriter<TickRow> w = engine.writer("ticks", TickRow.class);
+        w.append(new TickRow(1, 0, "a", 1));
+        w.append(new TickRow(2, 0, "b", 2));
+        w.append(new TickRow(3, 0, "c", 3));
+        engine.close();
+        assertEquals(List.of("b2", "c3"), out);
+    }
+
+    @Test
+    void aRecordWriterMustMatchTheStream() {
+        Engine engine = engine();
+        assertThrows(SchemaException.class, () -> engine.writer("ticks", Wrong.class));
+        assertThrows(IllegalArgumentException.class, () -> engine.writer("nope", TickRow.class));
+        assertEquals(TICKS, Schema.of(TickRow.class));
     }
 }

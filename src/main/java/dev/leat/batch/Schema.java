@@ -15,6 +15,7 @@
  */
 package dev.leat.batch;
 
+import java.lang.reflect.RecordComponent;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -47,6 +48,61 @@ public final class Schema {
     /** Returns a new builder. */
     public static Builder builder() {
         return new Builder();
+    }
+
+    /**
+     * Derives a schema from a record: one column per component, in order, named after it.
+     *
+     * <pre>{@code
+     * record Trade(long ts, String symbol, double price, int qty) {}
+     * Schema schema = Schema.of(Trade.class);
+     * }</pre>
+     *
+     * <p>{@code long}, {@code int}, {@code double} and {@code boolean} components become columns of
+     * those types. Any other reference type, such as {@code String}, becomes an {@code OBJECT}
+     * column of that class. Boxed types ({@code Long}, {@code Integer}, ...) are rejected because
+     * columns cannot be null-valued numbers, and so are {@code short}, {@code byte}, {@code char}
+     * and {@code float}, which have no column type. Widen them in the record instead.
+     *
+     * @throws IllegalArgumentException if {@code type} is null or not a record
+     * @throws SchemaException if the record has no components or one has an unsupported type
+     */
+    public static Schema of(Class<? extends Record> type) {
+        if (type == null || !type.isRecord()) {
+            throw new IllegalArgumentException("a record class is required, not " + type);
+        }
+        RecordComponent[] components = type.getRecordComponents();
+        if (components.length == 0) {
+            throw new SchemaException(type.getName() + " has no components, so it has no columns");
+        }
+        Builder b = builder();
+        for (RecordComponent c : components) {
+            Class<?> t = c.getType();
+            if (t == long.class) {
+                b.addLong(c.getName());
+            } else if (t == int.class) {
+                b.addInt(c.getName());
+            } else if (t == double.class) {
+                b.addDouble(c.getName());
+            } else if (t == boolean.class) {
+                b.addBoolean(c.getName());
+            } else if (t.isPrimitive()) {
+                throw new SchemaException(unsupported(type, c, "has no column type; use long, int or double"));
+            } else if (BOXED.contains(t)) {
+                throw new SchemaException(unsupported(type, c, "is boxed; use the primitive type"));
+            } else {
+                b.addObject(c.getName(), t);
+            }
+        }
+        return b.build();
+    }
+
+    private static final java.util.Set<Class<?>> BOXED = java.util.Set.of(
+            Long.class, Integer.class, Double.class, Boolean.class, Short.class, Byte.class, Character.class,
+            Float.class);
+
+    private static String unsupported(Class<?> type, RecordComponent c, String why) {
+        return "component '" + c.getName() + "' of " + type.getName() + " (" + c.getType().getSimpleName() + ") " + why;
     }
 
     /** Returns the number of fields. */
