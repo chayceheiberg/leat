@@ -171,6 +171,8 @@ Then copy the program above into your project and run it.
 
 Issues and pull requests are welcome. Changes should come with tests.
 
+Maintainers: see [docs/releasing.md](docs/releasing.md) for how releases to Maven Central work.
+
 Leat is an original implementation. It builds on the concepts in the
 [Trill paper](https://www.vldb.org/pvldb/vol8/p401-chandramouli.pdf) (temporal events, columnar
 batches, watermarks) but contains no Trill code and is not affiliated with Microsoft or the Trill

@@ -1,0 +1,4 @@
+# Lets people try a tagged version before it is on Maven Central, as
+# com.github.chayceheiberg:leat:<tag>. JitPack builds with Java 8 unless told otherwise.
+jdk:
+  - openjdk21

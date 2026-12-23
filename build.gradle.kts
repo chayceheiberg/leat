@@ -16,18 +16,23 @@
 
 plugins {
     `java-library`
+    id("com.vanniktech.maven.publish") version "0.37.0"
 }
 
+// The Maven group ID is permanent once a release is published, so it lives in one place. Central
+// only accepts a namespace you have verified: dev.leat needs the leat.dev domain,
+// io.github.<user> needs the GitHub account. See docs/releasing.md.
 group = "dev.leat"
-version = "0.1.0-SNAPSHOT"
+
+// main builds a snapshot. The release workflow passes the version from the git tag:
+// ./gradlew publishToMavenCentral -PreleaseVersion=0.1.0
+version = providers.gradleProperty("releaseVersion").getOrElse("0.1.0-SNAPSHOT")
 description = "A temporal, columnar stream processing library for Java, based on the Trill paper."
 
 java {
     toolchain {
         languageVersion = JavaLanguageVersion.of(21)
     }
-    withSourcesJar()
-    // TODO: enable withJavadocJar() once there are public classes to document.
 }
 
 repositories {
@@ -51,4 +56,64 @@ tasks.withType<Javadoc>().configureEach {
 
 tasks.test {
     useJUnitPlatform()
+}
+
+// The release publishes a javadoc jar, so a documentation error should fail the ordinary build
+// and not the release.
+tasks.check {
+    dependsOn(tasks.javadoc)
+}
+
+// A stable name for people who use the jar as a Java module, until there is a module-info.
+tasks.jar {
+    manifest {
+        attributes("Automatic-Module-Name" to "dev.leat")
+    }
+}
+
+mavenPublishing {
+    // Uploads to the Central Portal and stops there. A person presses Publish in the portal, because
+    // a published release can never be changed or removed.
+    publishToMavenCentral()
+    // Sign when a key is configured, which the release workflow does, so local builds and CI need no
+    // keys. A release version with no key is refused, because Central rejects unsigned releases and
+    // an upload that fails late wastes a version number.
+    val hasSigningKey = providers.gradleProperty("signingInMemoryKey").isPresent
+    if (hasSigningKey) {
+        signAllPublications()
+    } else if (providers.gradleProperty("releaseVersion").isPresent) {
+        throw GradleException("releaseVersion is set but no signing key is configured (signingInMemoryKey)")
+    }
+
+    coordinates(group.toString(), "leat", version.toString())
+
+    pom {
+        name = "Leat"
+        description = project.description
+        inceptionYear = "2026"
+        url = "https://github.com/chayceheiberg/leat"
+        licenses {
+            license {
+                name = "The Apache License, Version 2.0"
+                url = "https://www.apache.org/licenses/LICENSE-2.0.txt"
+                distribution = "repo"
+            }
+        }
+        developers {
+            developer {
+                id = "chayceheiberg"
+                name = "chayceheiberg"
+                url = "https://github.com/chayceheiberg"
+            }
+        }
+        scm {
+            url = "https://github.com/chayceheiberg/leat"
+            connection = "scm:git:https://github.com/chayceheiberg/leat.git"
+            developerConnection = "scm:git:ssh://git@github.com/chayceheiberg/leat.git"
+        }
+        issueManagement {
+            system = "GitHub Issues"
+            url = "https://github.com/chayceheiberg/leat/issues"
+        }
+    }
 }

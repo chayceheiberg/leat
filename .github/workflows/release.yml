@@ -1,0 +1,61 @@
+name: Release
+
+# Runs when a version tag such as v0.1.0 is pushed. It uploads the signed release to the Central
+# Portal and stops there; a person then presses Publish in the portal, because a published version
+# can never be changed or removed. Setup steps are in docs/releasing.md.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: upload to Maven Central
+    runs-on: ubuntu-latest
+    # Holds the secrets, and can be set to need a reviewer's approval before this job runs.
+    environment: maven-central
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check the tag
+        shell: bash
+        run: |
+          tag="$GITHUB_REF_NAME"
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::'$tag' is not a version tag like v1.2.3"
+            exit 1
+          fi
+          if [[ "$tag" == *SNAPSHOT* ]]; then
+            echo "::error::a release tag cannot be a snapshot"
+            exit 1
+          fi
+          git fetch --quiet origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$tag does not point at a commit on main"
+            exit 1
+          fi
+          echo "RELEASE_VERSION=${tag#v}" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Build and test
+        run: ./gradlew build --console=plain
+
+      - name: Upload to the Central Portal
+        run: ./gradlew publishToMavenCentral -PreleaseVersion="$RELEASE_VERSION" --console=plain
+        env:
+          ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.SIGNING_KEY }}
+          ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_KEY_PASSWORD }}
