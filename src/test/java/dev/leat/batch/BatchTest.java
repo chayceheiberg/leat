@@ -131,6 +131,29 @@ class BatchTest {
     }
 
     @Test
+    void copyIsIndependentOfTheOriginal() {
+        Schema schema = Schema.builder().addLong("a").addObject("o", String.class).build();
+        Batch b = Batch.create(schema, 4);
+        int r0 = b.add(EventKind.INTERVAL, 5, 6);
+        b.longColumn(0).values()[r0] = 42;
+        b.objectColumn(1).values()[r0] = "x";
+        int r1 = b.add(EventKind.WATERMARK, 9, 0);
+        b.filtered().set(r1);
+        Batch c = b.copy();
+        assertEquals(2, c.count());
+        assertEquals(5, c.syncTimes()[0]);
+        assertEquals(6, c.otherTimes()[0]);
+        assertEquals(EventKind.WATERMARK, c.kind(1));
+        assertEquals(42, c.longColumn(0).values()[0]);
+        assertEquals("x", c.objectColumn(1).values()[0]);
+        assertEquals(true, c.filtered().get(1));
+        b.longColumn(0).values()[0] = 1;
+        b.clear();
+        assertEquals(42, c.longColumn(0).values()[0]);
+        assertEquals(2, c.count());
+    }
+
+    @Test
     void rejectsANullSchema() {
         assertThrows(IllegalArgumentException.class, () -> Batch.create(null, 4));
         assertThrows(IllegalArgumentException.class, () -> new BatchPool(null, 4, 1));

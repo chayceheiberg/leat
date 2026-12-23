@@ -280,6 +280,20 @@ public final class Batch {
         }
     }
 
+    /**
+     * Returns an independent copy of this batch: the same rows, times, kinds, filtered bits and
+     * payload. The copy has no pool, so releasing it does nothing. Object values are shared, not
+     * cloned.
+     */
+    public Batch copy() {
+        Batch c = create(schema, capacity);
+        c.copyTimesAndFilterFrom(this);
+        for (int row = 0; row < count; row++) {
+            copyPayloadRow(row, c, row);
+        }
+        return c;
+    }
+
     /** Empties the batch for reuse: no rows, no filtered bits, no retained object references. */
     public void clear() {
         count = 0;

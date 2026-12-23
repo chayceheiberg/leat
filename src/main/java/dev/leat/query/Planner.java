@@ -56,10 +56,12 @@ final class Planner {
     static CompiledQuery plan(BoundQuery q) {
         List<Ingest> inputs = new ArrayList<>();
         List<String> aliases = new ArrayList<>();
+        List<String> streams = new ArrayList<>();
         for (BoundQuery.Source source : q.sources()) {
             StreamDef def = source.stream();
             inputs.add(new Ingest(def.schema(), source.timeColumn(), def.ingest()));
             aliases.add(source.alias());
+            streams.add(def.name());
         }
         Emitter tail;
         Schema tailSchema;
@@ -145,7 +147,7 @@ final class Planner {
             names.add(out.name());
             types.add(out.type());
         }
-        return new CompiledQuery(inputs, aliases, tail, outputSchema, names, types);
+        return new CompiledQuery(inputs, aliases, streams, tail, outputSchema, names, types);
     }
 
     /** Builds the temporal join of a query's two streams. Joined columns are named {@code alias.column}. */

@@ -37,15 +37,17 @@ public final class CompiledQuery {
 
     private final List<Ingest> inputs;
     private final List<String> aliases;
+    private final List<String> streams;
     private final Emitter last;
     private final Schema outputSchema;
     private final List<String> outputNames;
     private final List<SqlType> outputTypes;
 
-    CompiledQuery(List<Ingest> inputs, List<String> aliases, Emitter last, Schema outputSchema,
+    CompiledQuery(List<Ingest> inputs, List<String> aliases, List<String> streams, Emitter last, Schema outputSchema,
             List<String> names, List<SqlType> types) {
         this.inputs = List.copyOf(inputs);
         this.aliases = List.copyOf(aliases);
+        this.streams = List.copyOf(streams);
         this.last = last;
         this.outputSchema = outputSchema;
         this.outputNames = List.copyOf(names);
@@ -83,6 +85,14 @@ public final class CompiledQuery {
     /** Returns the table aliases of the query's inputs, left first. */
     public List<String> inputAliases() {
         return aliases;
+    }
+
+    /**
+     * Returns the names of the registered streams the inputs read, in the same order as
+     * {@link #inputAliases()}. A stream joined with itself appears twice.
+     */
+    public List<String> inputStreams() {
+        return streams;
     }
 
     /** Sets where results are sent, and returns {@code receiver}. Call this before pushing data. */
