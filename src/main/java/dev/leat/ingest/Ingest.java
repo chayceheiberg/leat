@@ -48,6 +48,13 @@ import dev.leat.time.Validity;
  * <p><b>End of stream.</b> {@link #close()} releases every buffered row and sends a final watermark
  * at {@link Validity#FOREVER}. The input batch is released as soon as its rows are read.
  *
+ * <p><b>Threads.</b> Feed an {@code Ingest} from one thread at a time, in the order you want the rows
+ * handled: several producers pushing into one stage would interleave arbitrarily and eat into the
+ * slack, so merge them into one thread or queue first. {@link #onBatch} and {@link #close()} are
+ * synchronized, so closing from another thread, for example at shutdown, is safe. Downstream
+ * operators run on the calling thread while the lock is held. {@link #lateCount()} may be read from
+ * any thread.
+ *
  * <p>Input rows that are filtered out are skipped. An input row of kind {@code WATERMARK} is an
  * error, because watermarks are generated here. An event time of {@link Long#MAX_VALUE} is
  * rejected, since the one-tick interval would overflow.
@@ -65,7 +72,7 @@ public final class Ingest extends Operator implements AutoCloseable {
     private boolean seen;
     private long maxSeen;
     private long lastWatermark = Long.MIN_VALUE;
-    private long lateCount;
+    private volatile long lateCount;
     private boolean closed;
 
     /**
@@ -101,7 +108,7 @@ public final class Ingest extends Operator implements AutoCloseable {
     }
 
     @Override
-    public void onBatch(Batch raw) {
+    public synchronized void onBatch(Batch raw) {
         try {
             if (closed) {
                 throw new IllegalStateException("ingest is closed");
@@ -146,7 +153,7 @@ public final class Ingest extends Operator implements AutoCloseable {
      * {@link Validity#FOREVER}. Closing twice does nothing.
      */
     @Override
-    public void close() {
+    public synchronized void close() {
         if (closed) {
             return;
         }

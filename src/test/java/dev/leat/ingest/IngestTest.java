@@ -269,6 +269,48 @@ class IngestTest {
     }
 
     @Test
+    void closeFromAnotherThreadWhileInputIsFlowingKeepsOutputWellFormed() throws Exception {
+        for (int round = 0; round < 50; round++) {
+            Recorder out = new Recorder();
+            Ingest in = ingest(IngestSettings.defaults().withSlack(4).withBatchSize(8), out);
+            java.util.concurrent.CountDownLatch started = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.atomic.AtomicReference<Throwable> failure =
+                    new java.util.concurrent.atomic.AtomicReference<>();
+            Thread producer = new Thread(() -> {
+                started.countDown();
+                try {
+                    for (long t = 0; t < 5000; t += 3) {
+                        in.onBatch(raw(t + 2, t, t + 1));
+                    }
+                } catch (IllegalStateException closed) {
+                    // The closer got in first: the stage rejects input after close.
+                } catch (Throwable t) {
+                    failure.set(t);
+                }
+            });
+            producer.start();
+            started.await();
+            in.close();
+            producer.join();
+            assertEquals(null, failure.get(), "round " + round);
+
+            long lastEvent = Long.MIN_VALUE;
+            int finals = 0;
+            for (String r : out.rows) {
+                assertEquals(0, finals, "nothing may follow the final watermark");
+                if (r.equals("W" + END)) {
+                    finals++;
+                } else if (!r.startsWith("W")) {
+                    long t = Long.parseLong(r.substring(0, r.indexOf(':')));
+                    assertTrue(t >= lastEvent, "round " + round + " out of order");
+                    lastEvent = t;
+                }
+            }
+            assertEquals(1, finals);
+        }
+    }
+
+    @Test
     void randomDisorderComesOutSortedWithValidWatermarks() {
         for (long seed = 0; seed < 100; seed++) {
             Random rnd = new Random(seed);
