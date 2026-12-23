@@ -1,7 +1,8 @@
 # Leat query language, v0 draft
 
-Status: **draft for review**. Nothing here is implemented. This document is the contract the
-parser, compiler, and engine are built against. Where it is silent, the behavior is undefined and
+Status: **implemented, with open questions for review** (section 10). The parser, binder, planner
+and engine follow this document, which remains the contract. For how to use them from Java see the
+[user guide](guide.md). Where it is silent, the behavior is undefined and
 should be added here before it is implemented.
 
 The language is a small dialect of SQL for querying **streams**. A query reads one or two
