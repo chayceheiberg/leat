@@ -15,8 +15,8 @@
  */
 package dev.leat.query;
 
-import dev.leat.sql.Sql;
-import dev.leat.sql.SqlSyntaxException;
+import dev.leat.internal.sql.Sql;
+import dev.leat.query.SqlSyntaxException;
 
 /**
  * Compiles SQL text into a running pipeline: parse, bind against a catalog, plan.

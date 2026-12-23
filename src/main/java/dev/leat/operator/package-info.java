@@ -14,5 +14,9 @@
  * limitations under the License.
  */
 
-/** Operators that transform streams of batches, and the interfaces that connect them. */
+/**
+ * The interfaces that connect stages of a pipeline: {@link dev.leat.operator.Receiver} takes batches, and
+ * {@link dev.leat.operator.Emitter} and {@link dev.leat.operator.Operator} are the base classes for stages
+ * that send batches on. Advanced API; most programs use {@code dev.leat.query.Engine} instead.
+ */
 package dev.leat.operator;

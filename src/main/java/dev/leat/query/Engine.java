@@ -85,6 +85,9 @@ public final class Engine implements AutoCloseable {
     private ScheduledExecutorService timer;
     private volatile Thread timerThread;
 
+    /** Creates an engine with no streams and no queries. */
+    public Engine() {}
+
     /**
      * Registers a stream.
      *
@@ -103,7 +106,7 @@ public final class Engine implements AutoCloseable {
      * Compiles {@code sql} and starts feeding it from the streams it reads. Connect its output with
      * {@link CompiledQuery#output} before pushing data.
      *
-     * @throws dev.leat.sql.SqlSyntaxException if the text is not valid SQL for the language
+     * @throws dev.leat.query.SqlSyntaxException if the text is not valid SQL for the language
      * @throws QueryException if the query does not fit the registered streams or breaks a static rule
      * @throws IllegalStateException if the engine is closed
      */

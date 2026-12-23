@@ -21,12 +21,15 @@ import dev.leat.batch.Batch;
  * Something that sends batches to one downstream receiver.
  *
  * <p>This is the output half of an operator. {@link Operator} adds a single input to it. An operator
- * with several inputs, such as {@link Union}, extends this class directly and exposes one
+ * with several inputs, such as a union, extends this class directly and exposes one
  * {@link Receiver} per input.
  */
 public abstract class Emitter {
 
     private Receiver downstream;
+
+    /** For subclasses. */
+    protected Emitter() {}
 
     /**
      * Sets where this operator sends its output, and returns {@code next} so calls can be chained:

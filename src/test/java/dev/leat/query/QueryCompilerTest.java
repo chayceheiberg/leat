@@ -23,11 +23,11 @@ import dev.leat.batch.Batch;
 import dev.leat.batch.Schema;
 import dev.leat.ingest.Ingest;
 import dev.leat.ingest.IngestSettings;
-import dev.leat.operator.HoppingAggregate;
+import dev.leat.internal.operator.HoppingAggregate;
 import dev.leat.operator.Receiver;
-import dev.leat.operator.SessionAggregate;
-import dev.leat.operator.TumblingAggregate;
-import dev.leat.sql.SqlSyntaxException;
+import dev.leat.internal.operator.SessionAggregate;
+import dev.leat.internal.operator.TumblingAggregate;
+import dev.leat.query.SqlSyntaxException;
 import dev.leat.time.EventKind;
 import dev.leat.time.Validity;
 import java.util.ArrayList;
@@ -429,8 +429,8 @@ class QueryCompilerTest {
 
     @Test
     void ticksInDurations() {
-        dev.leat.sql.Query q = dev.leat.sql.Sql.parse("SELECT symbol FROM trades JOIN x ON a = b WITHIN 1500ms");
-        dev.leat.sql.DurationLiteral d = q.join().get().within();
+        dev.leat.internal.sql.Query q = dev.leat.internal.sql.Sql.parse("SELECT symbol FROM trades JOIN x ON a = b WITHIN 1500ms");
+        dev.leat.internal.sql.DurationLiteral d = q.join().get().within();
         assertEquals(1500, TickUnit.MILLISECONDS.ticksIn(d).getAsLong());
         assertEquals(1_500_000, TickUnit.MICROSECONDS.ticksIn(d).getAsLong());
         assertTrue(TickUnit.SECONDS.ticksIn(d).isEmpty(), "1.5 seconds is not a whole number of seconds");
@@ -467,14 +467,14 @@ class QueryCompilerTest {
 
     @Test
     void theBinderChecksWindowParametersEvenForTreesTheParserDidNotBuild() {
-        dev.leat.sql.DurationUnit ms = dev.leat.sql.DurationUnit.MILLISECONDS;
-        dev.leat.sql.Query hop = new dev.leat.sql.Query(
-                new dev.leat.sql.Projection.Items(List.of(new dev.leat.sql.SelectItem(
-                        new dev.leat.sql.Expr.FunctionCall("COUNT", true, List.of()), java.util.Optional.of("n")))),
-                new dev.leat.sql.TableRef("trades", java.util.Optional.empty(), java.util.Optional.empty()),
+        dev.leat.internal.sql.DurationUnit ms = dev.leat.internal.sql.DurationUnit.MILLISECONDS;
+        dev.leat.internal.sql.Query hop = new dev.leat.internal.sql.Query(
+                new dev.leat.internal.sql.Projection.Items(List.of(new dev.leat.internal.sql.SelectItem(
+                        new dev.leat.internal.sql.Expr.FunctionCall("COUNT", true, List.of()), java.util.Optional.of("n")))),
+                new dev.leat.internal.sql.TableRef("trades", java.util.Optional.empty(), java.util.Optional.empty()),
                 java.util.Optional.empty(), java.util.Optional.empty(), List.of(),
-                java.util.Optional.of(new dev.leat.sql.Window.Hop(
-                        new dev.leat.sql.DurationLiteral(5, ms), new dev.leat.sql.DurationLiteral(10, ms))));
+                java.util.Optional.of(new dev.leat.internal.sql.Window.Hop(
+                        new dev.leat.internal.sql.DurationLiteral(5, ms), new dev.leat.internal.sql.DurationLiteral(10, ms))));
         assertEquals("E107", assertThrows(QueryException.class, () -> Binder.bind(hop, catalog())).code());
     }
 
