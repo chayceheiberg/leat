@@ -40,10 +40,16 @@ import java.util.concurrent.atomic.AtomicReference;
  * Engine engine = new Engine().register(StreamDef.of("trades", schema, TickUnit.MILLISECONDS)
  *         .withDefaultTimeColumn("ts"));
  * CompiledQuery perSymbol = engine.query("SELECT symbol, COUNT(*) AS n FROM trades GROUP BY symbol, TUMBLE(10s)");
- * perSymbol.output(receiver);
- * engine.push("trades", batch);
+ * perSymbol.onRow(row -> System.out.println(row.getString("symbol") + " " + row.getLong("n")));
+ * RowWriter rows = engine.rows("trades");
+ * rows.setLong("ts", 100).setObject("symbol", "ACME").append();
  * engine.close();
  * }</pre>
+ *
+ * <p>Callers work with rows, in and out: {@link #rows(String)} to write and
+ * {@link CompiledQuery#onRow(RowHandler)} to read. Batches and their ownership stay inside the
+ * engine. {@link #push(String, Batch)} exists for callers that already hold columnar data and
+ * accept managing batches; it is not the main way in.
  *
  * <p>Each query has its own ingest stage, because queries may use different event-time columns, so
  * a pushed batch is copied for every reader but one. A query only sees data pushed after it was
@@ -56,7 +62,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * sends a partial batch once it has waited too long, using one background thread.
  *
  * <p>If a stream's late policy is {@code SIDE_OUTPUT}, each query reading it needs its own
- * {@link CompiledQuery#lateOutput(Receiver) lateOutput}, because lateness depends on the query's
+ * {@link CompiledQuery#onLateRow(RowHandler) onLateRow}, because lateness depends on the query's
  * event-time column. Call it before pushing data. {@link #rows(String)} gives a writer for pushing
  * single rows.
  *
@@ -129,8 +135,9 @@ public final class Engine implements AutoCloseable {
     }
 
     /**
-     * Sends a batch of {@code stream} to every query that reads it. The engine takes the batch: do
-     * not use it afterwards. With no readers it is just released.
+     * Advanced: sends a batch of {@code stream} to every query that reads it, for callers that
+     * already hold columnar data. Most callers use {@link #rows(String)} instead. The engine takes
+     * the batch: do not use it afterwards. With no readers it is just released.
      *
      * @throws IllegalArgumentException if the stream is not registered
      * @throws SchemaException if the batch's schema is not the stream's

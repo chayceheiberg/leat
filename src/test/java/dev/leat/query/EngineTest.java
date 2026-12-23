@@ -370,4 +370,51 @@ class EngineTest {
         }
         org.junit.jupiter.api.Assertions.assertTrue(condition.getAsBoolean(), "condition not met in 3 s");
     }
+
+    @Test
+    void rowHandlersSeeResultsAndLateRowsWithoutAnyBatchHandling() {
+        Engine engine = sideOutputEngine();
+        List<String> out = new ArrayList<>();
+        List<String> late = new ArrayList<>();
+        List<Long> watermarks = new ArrayList<>();
+        engine.query("SELECT symbol, v FROM ticks WHERE v > 1")
+                .onRow(new RowHandler() {
+                    @Override
+                    public void onRow(Row row) {
+                        out.add(row.getString("symbol") + row.getInt("v"));
+                    }
+
+                    @Override
+                    public void onWatermark(long time) {
+                        watermarks.add(time);
+                    }
+                })
+                .onLateRow(row -> late.add(row.getString("symbol") + row.getLong("ts")));
+        RowWriter w = engine.rows("ticks");
+        w.setLong("ts", 10).setObject("symbol", "a").setInt("v", 1).append();
+        w.setLong("ts", 11).setObject("symbol", "b").setInt("v", 2).append();
+        w.setLong("ts", 3).setObject("symbol", "c").setInt("v", 3).append(); // late
+        engine.close();
+        assertEquals(List.of("b2"), out);
+        assertEquals(List.of("c3"), late);
+        assertEquals(Long.MAX_VALUE, watermarks.get(watermarks.size() - 1));
+    }
+
+    @Test
+    void lateRowHandlersByAliasAndArgumentChecks() {
+        Engine engine = sideOutputEngine();
+        CompiledQuery q = engine.query(
+                "SELECT a.v AS x FROM ticks AS a JOIN ticks AS b ON a.symbol = b.symbol WITHIN 1ms");
+        assertThrows(IllegalStateException.class, () -> q.onLateRow(row -> {}));
+        assertThrows(IllegalArgumentException.class, () -> q.onLateRow("zzz", row -> {}));
+        assertThrows(IllegalArgumentException.class, () -> q.onRow(null));
+        List<String> late = new ArrayList<>();
+        q.onLateRow("a", row -> {}).onLateRow("b", row -> late.add("b" + row.getLong("ts")));
+        q.onRow(row -> {});
+        RowWriter w = engine.rows("ticks");
+        w.setLong("ts", 9).setObject("symbol", "s").append();
+        w.setLong("ts", 2).setObject("symbol", "s").append();
+        engine.close();
+        assertEquals(List.of("b2"), late);
+    }
 }
