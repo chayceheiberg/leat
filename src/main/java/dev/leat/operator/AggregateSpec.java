@@ -28,7 +28,7 @@ import java.util.List;
  */
 final class AggregateSpec {
 
-    enum Kind { COUNT, SUM, MIN, MAX }
+    enum Kind { COUNT, SUM, AVG, MIN, MAX }
 
     /** One aggregate: what to compute, and over which input column. */
     static final class Agg {
@@ -36,7 +36,10 @@ final class AggregateSpec {
         final int column;
         final ColumnType source;
         final ColumnType output;
-        /** True when the running value is kept in the double slot, false for the long slot. */
+        /**
+         * True when the running value is kept in the double slot, false for the long slot. Not
+         * meaningful for string minimums and maximums, which use the object slot.
+         */
         final boolean useDouble;
 
         Agg(Kind kind, int column, ColumnType source) {
@@ -46,6 +49,7 @@ final class AggregateSpec {
             this.output = switch (kind) {
                 case COUNT -> ColumnType.LONG;
                 case SUM -> source == ColumnType.DOUBLE ? ColumnType.DOUBLE : ColumnType.LONG;
+                case AVG -> ColumnType.DOUBLE;
                 case MIN, MAX -> source;
             };
             this.useDouble = kind != Kind.COUNT && source == ColumnType.DOUBLE;
@@ -58,6 +62,19 @@ final class AggregateSpec {
         double doubleOf(Batch in, int row) {
             return in.doubleColumn(column).values()[row];
         }
+
+        String stringOf(Batch in, int row) {
+            return (String) in.objectColumn(column).values()[row];
+        }
+
+        /** Returns the value of this aggregate in {@code state}, as a double. Valid for AVG and double SUM. */
+        double doubleResult(State state, int slot) {
+            if (kind == Kind.AVG) {
+                double sum = useDouble ? state.doubles[slot] : (double) state.longs[slot];
+                return sum / state.count;
+            }
+            return state.doubles[slot];
+        }
     }
 
     /** The running state of one group: an event count and one value slot per aggregate. */
@@ -65,10 +82,12 @@ final class AggregateSpec {
         long count;
         final long[] longs;
         final double[] doubles;
+        final Object[] objects;
 
         State(int aggregates) {
             longs = new long[aggregates];
             doubles = new double[aggregates];
+            objects = new Object[aggregates];
         }
     }
 
@@ -119,8 +138,20 @@ final class AggregateSpec {
                         state.longs[i] += a.longOf(in, row);
                     }
                 }
-                case MIN -> {
+                case AVG -> {
                     if (a.useDouble) {
+                        state.doubles[i] += a.doubleOf(in, row);
+                    } else {
+                        state.longs[i] += a.longOf(in, row);
+                    }
+                }
+                case MIN -> {
+                    if (a.source == ColumnType.OBJECT) {
+                        String v = a.stringOf(in, row);
+                        if (first || v.compareTo((String) state.objects[i]) < 0) {
+                            state.objects[i] = v;
+                        }
+                    } else if (a.useDouble) {
                         double v = a.doubleOf(in, row);
                         state.doubles[i] = first ? v : Math.min(state.doubles[i], v);
                     } else {
@@ -129,7 +160,12 @@ final class AggregateSpec {
                     }
                 }
                 case MAX -> {
-                    if (a.useDouble) {
+                    if (a.source == ColumnType.OBJECT) {
+                        String v = a.stringOf(in, row);
+                        if (first || v.compareTo((String) state.objects[i]) > 0) {
+                            state.objects[i] = v;
+                        }
+                    } else if (a.useDouble) {
                         double v = a.doubleOf(in, row);
                         state.doubles[i] = first ? v : Math.max(state.doubles[i], v);
                     } else {

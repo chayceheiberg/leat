@@ -73,7 +73,7 @@ public abstract class AggregateBuilder<B extends AggregateBuilder<B>> {
     }
 
     /**
-     * Adds the sum of a numeric column.
+     * Adds the sum of a numeric column. A string column is rejected.
      *
      * @throws SchemaException if the column does not exist or is not numeric
      */
@@ -82,18 +82,30 @@ public abstract class AggregateBuilder<B extends AggregateBuilder<B>> {
     }
 
     /**
-     * Adds the minimum of a numeric column.
+     * Adds the mean of a numeric column ({@code LONG}, {@code INT} or {@code DOUBLE}), named
+     * {@code as}. The result is always a {@code DOUBLE}: the sum divided by the number of events.
      *
      * @throws SchemaException if the column does not exist or is not numeric
+     */
+    public final B avg(String as, String column) {
+        return add(AggregateSpec.Kind.AVG, as, column);
+    }
+
+    /**
+     * Adds the minimum of a numeric or string column. A numeric column keeps its type; a string
+     * column gives an object column of {@code String}, compared with {@link String#compareTo}.
+     *
+     * @throws SchemaException if the column does not exist, or is neither numeric nor a string
      */
     public final B min(String as, String column) {
         return add(AggregateSpec.Kind.MIN, as, column);
     }
 
     /**
-     * Adds the maximum of a numeric column.
+     * Adds the maximum of a numeric or string column. A numeric column keeps its type; a string
+     * column gives an object column of {@code String}, compared with {@link String#compareTo}.
      *
-     * @throws SchemaException if the column does not exist or is not numeric
+     * @throws SchemaException if the column does not exist, or is neither numeric nor a string
      */
     public final B max(String as, String column) {
         return add(AggregateSpec.Kind.MAX, as, column);
@@ -105,8 +117,13 @@ public abstract class AggregateBuilder<B extends AggregateBuilder<B>> {
         if (column != null) {
             index = input.indexOf(column);
             type = input.type(index);
-            if (type != ColumnType.LONG && type != ColumnType.INT && type != ColumnType.DOUBLE) {
-                throw new SchemaException("column '" + column + "' must be numeric, not " + type);
+            boolean numeric = type == ColumnType.LONG || type == ColumnType.INT || type == ColumnType.DOUBLE;
+            boolean string = type == ColumnType.OBJECT && input.javaType(index) == String.class;
+            boolean orderable = kind == AggregateSpec.Kind.MIN || kind == AggregateSpec.Kind.MAX;
+            if (!numeric && !(string && orderable)) {
+                throw new SchemaException("column '" + column + "' must be "
+                        + (orderable ? "numeric or a String column" : "numeric") + ", not " + type
+                        + (type == ColumnType.OBJECT ? " of " + input.javaType(index).getName() : ""));
             }
         }
         aggNames.add(as);
@@ -142,6 +159,7 @@ public abstract class AggregateBuilder<B extends AggregateBuilder<B>> {
                 case LONG -> out.addLong(name);
                 case INT -> out.addInt(name);
                 case DOUBLE -> out.addDouble(name);
+                case OBJECT -> out.addObject(name, String.class);
                 default -> throw new IllegalStateException("unexpected aggregate type");
             }
         }
