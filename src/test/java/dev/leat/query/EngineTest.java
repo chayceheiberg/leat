@@ -446,4 +446,13 @@ class EngineTest {
         assertThrows(IllegalArgumentException.class, () -> engine.writer("nope", TickRow.class));
         assertEquals(TICKS, Schema.of(TickRow.class));
     }
+
+    @Test
+    void aQueryWithNoOutputFailsWithAMessageThatSaysWhatToDo() {
+        Engine engine = engine();
+        engine.query("SELECT v FROM ticks"); // forgot onRow
+        IllegalStateException e = assertThrows(IllegalStateException.class,
+                () -> engine.push("ticks", ticks(tick(1, 0, "a", 1), tick(2, 0, "a", 2))));
+        assertEquals(true, e.getMessage().contains("onRow"), e.getMessage());
+    }
 }
