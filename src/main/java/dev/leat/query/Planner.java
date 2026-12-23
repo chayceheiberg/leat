@@ -23,6 +23,7 @@ import dev.leat.operator.HoppingAggregate;
 import dev.leat.operator.Operator;
 import dev.leat.operator.Select;
 import dev.leat.operator.SessionAggregate;
+import dev.leat.operator.TemporalJoin;
 import dev.leat.operator.TumblingAggregate;
 import dev.leat.operator.Where;
 import dev.leat.query.BoundQuery.AggCall;
@@ -37,6 +38,10 @@ import java.util.List;
  * Ingest -> [Where] -> [Select: keys and aggregate arguments] -> [window aggregate] -> [Select: result]
  * </pre>
  *
+ * <p>For a join, two {@code Ingest}s feed a {@code TemporalJoin}, and its output takes the place of
+ * the single {@code Ingest}. Its columns are the left stream's followed by the right's, named
+ * {@code alias.column}. Everything after it is the same as for one stream.
+ *
  * <p>The stages in brackets appear only when the query needs them. The first {@code Select} exists
  * because the window operators group by and aggregate over columns, while a query may group by or
  * aggregate any expression: it computes those expressions into columns named {@code $k0, $k1, ...}
@@ -49,10 +54,25 @@ final class Planner {
     private Planner() {}
 
     static CompiledQuery plan(BoundQuery q) {
-        StreamDef def = q.stream();
-        Ingest ingest = new Ingest(def.schema(), q.timeColumn(), def.ingest());
-        Emitter tail = ingest;
-        Schema tailSchema = def.schema();
+        List<Ingest> inputs = new ArrayList<>();
+        List<String> aliases = new ArrayList<>();
+        for (BoundQuery.Source source : q.sources()) {
+            StreamDef def = source.stream();
+            inputs.add(new Ingest(def.schema(), source.timeColumn(), def.ingest()));
+            aliases.add(source.alias());
+        }
+        Emitter tail;
+        Schema tailSchema;
+        if (q.join() == null) {
+            tail = inputs.get(0);
+            tailSchema = q.sources().get(0).stream().schema();
+        } else {
+            TemporalJoin join = join(q);
+            inputs.get(0).connect(join.left());
+            inputs.get(1).connect(join.right());
+            tail = join;
+            tailSchema = join.schema();
+        }
 
         if (q.where() != null) {
             Node predicate = q.where();
@@ -125,7 +145,21 @@ final class Planner {
             names.add(out.name());
             types.add(out.type());
         }
-        return new CompiledQuery(ingest, tail, outputSchema, names, types);
+        return new CompiledQuery(inputs, aliases, tail, outputSchema, names, types);
+    }
+
+    /** Builds the temporal join of a query's two streams. Joined columns are named {@code alias.column}. */
+    private static TemporalJoin join(BoundQuery q) {
+        BoundQuery.JoinInfo info = q.join();
+        TemporalJoin.Builder builder = TemporalJoin
+                .builder(q.sources().get(0).stream().schema(), q.sources().get(1).stream().schema())
+                .within(info.within())
+                .leftPrefix(info.leftPrefix())
+                .rightPrefix(info.rightPrefix());
+        for (int k = 0; k < info.leftKeys().size(); k++) {
+            builder.on(info.leftKeys().get(k), info.rightKeys().get(k));
+        }
+        return builder.build();
     }
 
     /** Adds the grouping keys and the aggregates to a window operator's builder. */

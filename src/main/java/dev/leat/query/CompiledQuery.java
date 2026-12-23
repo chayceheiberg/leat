@@ -34,23 +34,55 @@ import java.util.List;
  */
 public final class CompiledQuery {
 
-    private final Ingest ingest;
+
+    private final List<Ingest> inputs;
+    private final List<String> aliases;
     private final Emitter last;
     private final Schema outputSchema;
     private final List<String> outputNames;
     private final List<SqlType> outputTypes;
 
-    CompiledQuery(Ingest ingest, Emitter last, Schema outputSchema, List<String> names, List<SqlType> types) {
-        this.ingest = ingest;
+    CompiledQuery(List<Ingest> inputs, List<String> aliases, Emitter last, Schema outputSchema,
+            List<String> names, List<SqlType> types) {
+        this.inputs = List.copyOf(inputs);
+        this.aliases = List.copyOf(aliases);
         this.last = last;
         this.outputSchema = outputSchema;
         this.outputNames = List.copyOf(names);
         this.outputTypes = List.copyOf(types);
     }
 
-    /** Returns where raw batches of the query's stream go. They have the stream's schema. */
+    /**
+     * Returns where raw batches of the query's stream go. They have the stream's schema.
+     *
+     * @throws IllegalStateException if the query is a join and so reads two streams; use
+     *     {@link #input(String)}
+     */
     public Ingest input() {
-        return ingest;
+        if (inputs.size() != 1) {
+            throw new IllegalStateException("this query reads two streams; choose one with input(alias)");
+        }
+        return inputs.get(0);
+    }
+
+    /**
+     * Returns where raw batches of the table reference called {@code alias} go. The alias is the one
+     * written in {@code FROM} or {@code JOIN}, or the stream's name if none was written. A stream joined
+     * with itself has two aliases, and each needs its own copy of the data.
+     *
+     * @throws IllegalArgumentException if no table reference has that alias
+     */
+    public Ingest input(String alias) {
+        int i = aliases.indexOf(alias);
+        if (i < 0) {
+            throw new IllegalArgumentException("no table reference called '" + alias + "'; have " + aliases);
+        }
+        return inputs.get(i);
+    }
+
+    /** Returns the table aliases of the query's inputs, left first. */
+    public List<String> inputAliases() {
+        return aliases;
     }
 
     /** Sets where results are sent, and returns {@code receiver}. Call this before pushing data. */
@@ -73,8 +105,13 @@ public final class CompiledQuery {
         return outputTypes;
     }
 
-    /** Ends the stream: every window that is still open is emitted, then a final watermark. */
+    /**
+     * Ends the stream: every window that is still open is emitted, then a final watermark. For a
+     * join, both inputs are ended.
+     */
     public void close() {
-        ingest.close();
+        for (Ingest ingest : inputs) {
+            ingest.close();
+        }
     }
 }
