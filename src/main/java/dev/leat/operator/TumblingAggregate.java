@@ -55,8 +55,10 @@ import dev.leat.batch.Schema;
  * }</pre>
  *
  * <p>Aggregates: {@code count} gives a {@code LONG}; {@code sum} gives a {@code LONG} for {@code INT}
- * and {@code LONG} columns and a {@code DOUBLE} for {@code DOUBLE}; {@code min} and {@code max} keep
- * the column's type. Aggregated columns must be numeric. An operator instance is used by one thread
+ * and {@code LONG} columns and a {@code DOUBLE} for {@code DOUBLE}; {@code avg} gives a {@code DOUBLE} for any numeric column;
+ * {@code min} and {@code max} keep the column's type, and also accept {@code String} columns (compared
+ * with {@code String.compareTo}, giving a {@code String} column). {@code sum} and {@code avg} need
+ * numeric columns. An operator instance is used by one thread
  * at a time.
  */
 public final class TumblingAggregate extends FixedWindowAggregate {

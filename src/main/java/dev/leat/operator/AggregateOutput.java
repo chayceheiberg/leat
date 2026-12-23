@@ -58,7 +58,8 @@ final class AggregateOutput {
             switch (spec.aggs[i].output) {
                 case LONG -> out.longColumn(col).values()[row] = state.longs[i];
                 case INT -> out.intColumn(col).values()[row] = (int) state.longs[i];
-                case DOUBLE -> out.doubleColumn(col).values()[row] = state.doubles[i];
+                case DOUBLE -> out.doubleColumn(col).values()[row] = spec.aggs[i].doubleResult(state, i);
+                case OBJECT -> out.objectColumn(col).values()[row] = state.objects[i];
                 default -> throw new IllegalStateException("unexpected aggregate type " + spec.aggs[i].output);
             }
             col++;
