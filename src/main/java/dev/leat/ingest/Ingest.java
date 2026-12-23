@@ -21,6 +21,7 @@ import dev.leat.batch.ColumnType;
 import dev.leat.batch.Schema;
 import dev.leat.batch.SchemaException;
 import dev.leat.operator.Operator;
+import dev.leat.operator.Receiver;
 import dev.leat.time.EventKind;
 import dev.leat.time.Validity;
 
@@ -35,15 +36,30 @@ import dev.leat.time.Validity;
  * <p><b>Ordering.</b> Rows may arrive up to {@code slack} ticks out of order. They wait in a
  * buffer and are released in time order, and rows with equal times keep their arrival order.
  *
- * <p><b>Watermarks.</b> The watermark is the highest event time seen minus the slack. It only moves
- * forward, and it is sent in order with the events, as a {@code WATERMARK} row, whenever it
- * advances during a call to {@link #onBatch}. A row is released once the watermark has passed it.
- * The watermark depends only on the data, never on the clock, so replaying the same input gives
- * the same output.
+ * <p><b>Watermarks.</b> The watermark is the larger of two values: the highest event time seen minus
+ * the slack, and the highest watermark the source has promised (see below). It only moves forward,
+ * and it is sent in order with the events, as a {@code WATERMARK} row, whenever it advances during a
+ * call to {@link #onBatch}. A row is released once the watermark has passed it. The watermark
+ * depends only on the data, never on the clock, so replaying the same input gives the same output.
+ *
+ * <p><b>Source watermarks.</b> An input row of kind {@code WATERMARK} at time {@code T} is a promise
+ * from the source that no later row has an event time below {@code T}. Its time is read from the
+ * row's sync time, not from the payload. It raises the effective watermark to at least {@code T}
+ * (a smaller one changes nothing), so buffered rows below {@code T} are released and later rows
+ * below {@code T} are late. The promise takes effect immediately, so rows after it in the same batch
+ * already see it, while rows before it in the batch were judged against the older watermark. A source
+ * watermark at {@link Validity#FOREVER} means the source has ended: when the batch has been read,
+ * everything buffered is released and the final watermark is sent, exactly as {@link #close()}
+ * would. Calling {@code close()} afterwards does nothing, but further input is rejected.
  *
  * <p><b>Late rows.</b> A row whose time is behind the current watermark can no longer be placed in
- * order. It is dropped and counted, or it fails the stream, depending on {@link LatePolicy}. A row
- * exactly at the watermark is not late.
+ * order. It is dropped and counted, it fails the stream, or it is sent to a side output, depending
+ * on {@link LatePolicy}. A row exactly at the watermark is not late. With
+ * {@link LatePolicy#SIDE_OUTPUT} the caller must first give a receiver with
+ * {@link #lateOutput(Receiver)}; late rows then go to it as batches with the same schema, as
+ * {@code INTERVAL} rows {@code [t, t + 1)} with their original payload, in arrival order. They are
+ * sent at the end of each call to {@link #onBatch} and at close, and they are counted in
+ * {@link #lateCount()} too. The receiver owns and releases those batches, as for any receiver.
  *
  * <p><b>End of stream.</b> {@link #close()} releases every buffered row and sends a final watermark
  * at {@link Validity#FOREVER}. The input batch is released as soon as its rows are read.
@@ -55,8 +71,10 @@ import dev.leat.time.Validity;
  * operators run on the calling thread while the lock is held. {@link #lateCount()} may be read from
  * any thread.
  *
- * <p>Input rows that are filtered out are skipped. An input row of kind {@code WATERMARK} is an
- * error, because watermarks are generated here. An event time of {@link Long#MAX_VALUE} is
+ * <p><b>Single rows.</b> To push events one at a time without building a {@link Batch}, use
+ * {@link #rows()}.
+ *
+ * <p>Input rows that are filtered out are skipped. An event time of {@link Long#MAX_VALUE} is
  * rejected, since the one-tick interval would overflow.
  */
 public final class Ingest extends Operator implements AutoCloseable {
@@ -69,8 +87,12 @@ public final class Ingest extends Operator implements AutoCloseable {
     private final BatchPool pool;
     private final ReorderBuffer buffer;
 
+    private Receiver lateOutput;
+    private BatchPool latePool;
+    private Batch lateBatch;
     private boolean seen;
     private long maxSeen;
+    private long sourceWatermark = Long.MIN_VALUE;
     private long lastWatermark = Long.MIN_VALUE;
     private volatile long lateCount;
     private boolean closed;
@@ -102,7 +124,30 @@ public final class Ingest extends Operator implements AutoCloseable {
         this.buffer = new ReorderBuffer(schema, settings.batchSize());
     }
 
-    /** Returns how many rows were dropped for arriving late. */
+    /**
+     * Sets where late rows go when the policy is {@link LatePolicy#SIDE_OUTPUT}. With any other
+     * policy the receiver is never used.
+     *
+     * @return this stage, so calls can be chained
+     * @throws IllegalArgumentException if {@code receiver} is null
+     */
+    public synchronized Ingest lateOutput(Receiver receiver) {
+        if (receiver == null) {
+            throw new IllegalArgumentException("late output receiver is required");
+        }
+        this.lateOutput = receiver;
+        return this;
+    }
+
+    /**
+     * Returns a new writer for pushing single rows into this stage. See {@link RowWriter}. Each call
+     * returns an independent writer with its own pending batch.
+     */
+    public RowWriter rows() {
+        return new RowWriter(this, schema, pool.capacity());
+    }
+
+    /** Returns how many rows arrived late: dropped, or sent to the side output. */
     public long lateCount() {
         return lateCount;
     }
@@ -116,22 +161,29 @@ public final class Ingest extends Operator implements AutoCloseable {
             if (!schema.equals(raw.schema())) {
                 throw new SchemaException("batch schema " + raw.schema() + " differs from the ingest schema " + schema);
             }
+            if (latePolicy == LatePolicy.SIDE_OUTPUT && lateOutput == null) {
+                throw new IllegalStateException("late policy is SIDE_OUTPUT but no late output is set; call lateOutput()");
+            }
             for (int row = 0; row < raw.count(); row++) {
                 if (raw.filtered().get(row)) {
                     continue;
                 }
                 if (raw.kind(row) == EventKind.WATERMARK) {
-                    throw new IllegalArgumentException("raw input must not contain watermarks (row " + row + ")");
+                    sourceWatermark = Math.max(sourceWatermark, raw.syncTimes()[row]);
+                    continue;
                 }
                 long t = timeOf(raw, row);
                 if (t == Long.MAX_VALUE) {
                     throw new IllegalArgumentException("event time " + t + " is too large");
                 }
-                if (seen && t < watermark()) {
+                if (t < watermark()) {
                     if (latePolicy == LatePolicy.FAIL) {
                         throw new LateEventException(t, watermark());
                     }
                     lateCount++;
+                    if (latePolicy == LatePolicy.SIDE_OUTPUT) {
+                        sendLate(t, raw, row);
+                    }
                     continue;
                 }
                 buffer.add(t, raw, row);
@@ -140,11 +192,16 @@ public final class Ingest extends Operator implements AutoCloseable {
                     seen = true;
                 }
             }
-            if (seen) {
-                release(watermark());
+            if (sourceWatermark == Validity.FOREVER) {
+                closed = true;
             }
+            release(watermark());
         } finally {
-            raw.release();
+            try {
+                flushLate();
+            } finally {
+                raw.release();
+            }
         }
     }
 
@@ -159,14 +216,39 @@ public final class Ingest extends Operator implements AutoCloseable {
         }
         closed = true;
         release(Validity.FOREVER);
+        flushLate();
     }
 
-    /** Returns the current watermark: highest time seen minus the slack, or the minimum if none. */
-    private long watermark() {
-        if (!seen || maxSeen < Long.MIN_VALUE + slack) {
-            return Long.MIN_VALUE;
+    private void sendLate(long t, Batch raw, int row) {
+        if (lateBatch == null) {
+            if (latePool == null) {
+                latePool = new BatchPool(schema, pool.capacity(), 2);
+            }
+            lateBatch = latePool.acquire();
         }
-        return maxSeen - slack;
+        int out = lateBatch.add(EventKind.INTERVAL, t, t + 1);
+        raw.copyPayloadRow(row, lateBatch, out);
+        if (lateBatch.isFull()) {
+            flushLate();
+        }
+    }
+
+    private void flushLate() {
+        Batch batch = lateBatch;
+        if (batch == null || batch.count() == 0) {
+            return;
+        }
+        lateBatch = null;
+        lateOutput.onBatch(batch);
+    }
+
+    /**
+     * Returns the current watermark: the larger of the highest time seen minus the slack and the
+     * highest source watermark, or the minimum if neither exists.
+     */
+    private long watermark() {
+        long fromData = !seen || maxSeen < Long.MIN_VALUE + slack ? Long.MIN_VALUE : maxSeen - slack;
+        return Math.max(fromData, sourceWatermark);
     }
 
     private long timeOf(Batch raw, int row) {

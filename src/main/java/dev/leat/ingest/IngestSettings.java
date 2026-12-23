@@ -19,8 +19,10 @@ package dev.leat.ingest;
  * How a stream is ingested.
  *
  * @param slack how many ticks out of order rows may arrive. The watermark trails the highest event
- *     time seen by this much. Zero means input must already be in order.
- * @param latePolicy what to do with a row that arrives behind the watermark
+ *     time seen by this much, unless the source promises a later watermark.
+ *     Zero means input must already be in order.
+ * @param latePolicy what to do with a row that arrives behind the watermark: drop it, fail, or send
+ *     it to a side output (which must then be set with {@link Ingest#lateOutput})
  * @param batchSize the row capacity of the batches {@link Ingest} emits
  */
 public record IngestSettings(long slack, LatePolicy latePolicy, int batchSize) {
