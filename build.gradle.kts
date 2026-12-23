@@ -20,9 +20,9 @@ plugins {
 }
 
 // The Maven group ID is permanent once a release is published, so it lives in one place. Central
-// only accepts a namespace you have verified: dev.leat needs the leat.dev domain,
-// io.github.<user> needs the GitHub account. See docs/releasing.md.
-group = "dev.leat"
+// only accepts a namespace you have verified: io.github.<user> needs that GitHub account. The Java
+// packages stay dev.leat; they do not have to match the group ID. See docs/releasing.md.
+group = "io.github.chayceheiberg"
 
 // main builds a snapshot. The release workflow passes the version from the git tag:
 // ./gradlew publishToMavenCentral -PreleaseVersion=0.1.0

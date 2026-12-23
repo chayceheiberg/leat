@@ -6,23 +6,19 @@ done.
 
 ## One-time setup
 
-### 1. Choose the group ID (this is permanent)
+### 1. The group ID (this is permanent)
 
 The group ID is the first part of every user's dependency line, and it can never change for
 published versions. It is set in one place, `group` in [build.gradle.kts](../build.gradle.kts).
-Maven Central only accepts a namespace you have proved you own:
+It is `io.github.chayceheiberg`, because the `leat.dev` domain belongs to someone else. Maven
+Central verifies this namespace when you create a public repository on your GitHub account with
+the name the portal asks for (step 2).
 
-| Group ID | What proves it |
-|---|---|
-| `dev.leat` (current) | You own the `leat.dev` domain, and add a DNS TXT record the portal asks for |
-| `io.github.chayceheiberg` | You create a public repository on your GitHub account with the name the portal asks for |
-
-If you choose the second, change `group` in `build.gradle.kts` and the dependency lines in the
-README. The Java packages (`dev.leat...`) do not have to match the group ID.
+The Java packages (`dev.leat...`) do not have to match the group ID, so no code changes.
 
 ### 2. Central Portal account
 
-1. Sign in at <https://central.sonatype.com> and add and verify your namespace.
+1. Sign in at <https://central.sonatype.com> and add the namespace `io.github.chayceheiberg` and verify it (the portal shows the repository name to create).
 2. Generate a **user token** (username and password pair) for publishing. Use this token, not your
    account password.
 
