@@ -22,14 +22,15 @@ import java.util.List;
  * typed and compiled to a {@link Node}, and durations are in ticks. The planner turns it into
  * operators.
  *
- * <p>Nodes in {@code where}, {@code keys}, aggregate arguments and (for an unwindowed query)
- * {@code outputs} read the stream's columns. For a windowed query, {@code outputs} read the
+ * <p>A query reads one stream, or two joined by a temporal join. Nodes in {@code where},
+ * {@code keys}, aggregate arguments and (for an unwindowed query) {@code outputs} read the columns
+ * of the stream, or of the join's output: the left stream's columns, then the right's. For a windowed query, {@code outputs} read the
  * aggregate's output columns: the keys, then the aggregates, then {@code window_start} and
  * {@code window_end}.
  */
 record BoundQuery(
-        StreamDef stream,
-        String timeColumn,
+        List<Source> sources,
+        JoinInfo join,
         Node where,
         WindowKind windowKind,
         long size,
@@ -38,6 +39,12 @@ record BoundQuery(
         List<AggCall> aggregates,
         boolean star,
         List<Output> outputs) {
+
+    /** One stream the query reads: which stream, under which alias, and its event-time column. */
+    record Source(StreamDef stream, String alias, String timeColumn) {}
+
+    /** A temporal join: equality keys as column names (left and right), the bound in ticks, and name prefixes. */
+    record JoinInfo(List<String> leftKeys, List<String> rightKeys, long within, String leftPrefix, String rightPrefix) {}
 
     /** Which window the query groups by, if any. */
     enum WindowKind { NONE, TUMBLE, HOP, SESSION }

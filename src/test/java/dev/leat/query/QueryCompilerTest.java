@@ -500,12 +500,6 @@ class QueryCompilerTest {
     }
 
     @Test
-    void joinsAreNotPlannedYet() {
-        assertThrows(UnsupportedOperationException.class,
-                () -> QueryCompiler.compile("SELECT a.symbol FROM trades AS a JOIN trades AS b ON a.symbol = b.symbol WITHIN 1s", catalog()));
-    }
-
-    @Test
     void catalogRejectsDuplicateStreams() {
         assertThrows(IllegalArgumentException.class, () -> catalog().register(trades(TickUnit.SECONDS)));
     }

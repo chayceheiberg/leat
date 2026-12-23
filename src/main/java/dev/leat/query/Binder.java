@@ -19,14 +19,18 @@ import dev.leat.batch.Schema;
 import dev.leat.batch.SchemaException;
 import dev.leat.query.BoundQuery.AggCall;
 import dev.leat.query.BoundQuery.AggKind;
+import dev.leat.query.BoundQuery.JoinInfo;
 import dev.leat.query.BoundQuery.Output;
+import dev.leat.query.BoundQuery.Source;
 import dev.leat.query.BoundQuery.WindowKind;
 import dev.leat.sql.BinaryOp;
 import dev.leat.sql.DurationLiteral;
 import dev.leat.sql.Expr;
+import dev.leat.sql.Join;
 import dev.leat.sql.Projection;
 import dev.leat.sql.Query;
 import dev.leat.sql.SelectItem;
+import dev.leat.sql.TableRef;
 import dev.leat.sql.Window;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -42,8 +46,14 @@ import java.util.Set;
  * Checks a parsed query against the catalog and the static rules of the language spec (section 7),
  * and compiles its expressions. Failures are {@link QueryException}s carrying the spec's error codes.
  *
- * <p>Queries over one stream are supported: filter and project, with an optional tumbling, hopping
- * or session window and aggregates. Joins are not bound yet.
+ * <p>A query reads one stream, or two streams joined with {@code JOIN ... ON ... WITHIN}. Columns
+ * are resolved to positions in the input's columns: for a join, the left stream's columns followed
+ * by the right's. Every column reference is rewritten to carry its stream alias, so the same column
+ * written with and without a qualifier compares equal.
+ *
+ * <p>The {@code ON} condition is split into its {@code AND}ed parts. Equalities between a column of
+ * each stream become the join's keys, and every other part is an extra condition applied to joined
+ * rows, like {@code WHERE}.
  */
 final class Binder {
 
@@ -51,39 +61,74 @@ final class Binder {
     private static final String WINDOW_END = "window_end";
     private static final Set<String> AGGREGATES = Set.of("COUNT", "SUM", "AVG", "MIN", "MAX");
 
-    private final StreamDef stream;
-    private final Schema schema;
-    private final String alias;
-
-    private Binder(StreamDef stream, String alias) {
-        this.stream = stream;
-        this.schema = stream.schema();
-        this.alias = alias;
+    /** One stream of the query: its alias, where its columns start in the input, and its time column. */
+    private record Side(StreamDef def, String alias, String timeColumn, int offset) {
+        Schema schema() {
+            return def.schema();
+        }
     }
+
+    private final List<Side> sides;
 
     /** Binds {@code query} against {@code catalog}. */
     static BoundQuery bind(Query query, Catalog catalog) {
+        List<Side> sides = new ArrayList<>();
+        sides.add(side(query.from(), catalog, 0));
         if (query.join().isPresent()) {
-            throw new UnsupportedOperationException("joins are not planned yet");
+            Join join = query.join().get();
+            Side left = sides.get(0);
+            Side right = side(join.right(), catalog, left.schema().size());
+            if (left.alias().equals(right.alias())) {
+                throw new QueryException("E111", "alias '" + left.alias() + "' is used for two table references");
+            }
+            if (left.def().tickUnit() != right.def().tickUnit()) {
+                throw new QueryException("E112", "streams '" + left.def().name() + "' and '" + right.def().name()
+                        + "' have different tick units (" + left.def().tickUnit() + " and " + right.def().tickUnit() + ")");
+            }
+            sides.add(right);
         }
-        StreamDef def = catalog.find(query.from().stream())
-                .orElseThrow(() -> new QueryException("E101", "unknown stream '" + query.from().stream() + "'"));
-        return new Binder(def, query.from().effectiveAlias()).bindQuery(query);
+        return new Binder(sides).bindQuery(query);
+    }
+
+    private Binder(List<Side> sides) {
+        this.sides = List.copyOf(sides);
+    }
+
+    private static Side side(TableRef ref, Catalog catalog, int offset) {
+        StreamDef def = catalog.find(ref.stream())
+                .orElseThrow(() -> new QueryException("E101", "unknown stream '" + ref.stream() + "'"));
+        return new Side(def, ref.effectiveAlias(), timeColumn(def, ref), offset);
     }
 
     private BoundQuery bindQuery(Query q) {
-        String timeColumn = timeColumn(q);
         boolean windowed = q.window().isPresent();
+        JoinInfo joinInfo = null;
+        List<Node> extra = new ArrayList<>();
+        if (q.join().isPresent()) {
+            Join join = q.join().get();
+            Side right = sides.get(1);
+            joinInfo = new JoinInfo(new ArrayList<>(), new ArrayList<>(), ticks(join.within(), "WITHIN bound"),
+                    sides.get(0).alias() + ".", right.alias() + ".");
+            bindOn(canon(join.on()), joinInfo, extra);
+        }
+        List<Source> sources = new ArrayList<>();
+        for (Side s : sides) {
+            sources.add(new Source(s.def(), s.alias(), s.timeColumn()));
+        }
         if (!windowed && !q.groupKeys().isEmpty()) {
             throw new QueryException("E103", "GROUP BY needs a window (TUMBLE, HOP or SESSION)");
         }
 
-        Node where = null;
         if (q.where().isPresent()) {
-            where = bind(canon(q.where().get()), new InputScope());
-            if (where.type() != SqlType.BOOLEAN) {
-                throw new QueryException("E105", "WHERE must be BOOLEAN, not " + where.type());
+            Node w = bind(canon(q.where().get()), new InputScope());
+            if (w.type() != SqlType.BOOLEAN) {
+                throw new QueryException("E105", "WHERE must be BOOLEAN, not " + w.type());
             }
+            extra.add(w);
+        }
+        Node where = null;
+        for (Node condition : extra) {
+            where = where == null ? condition : new Nodes.Logic(true, where, condition);
         }
 
         List<SelectItem> items = switch (q.projection()) {
@@ -98,16 +143,17 @@ final class Binder {
                     throw new QueryException("E103", "an aggregate needs a window: " + item.expr());
                 }
             }
-            return new BoundQuery(stream, timeColumn, where, WindowKind.NONE, 0, 0, List.of(), List.of(), star,
+            return new BoundQuery(sources, joinInfo, where, WindowKind.NONE, 0, 0, List.of(), List.of(), star,
                     unwindowedOutputs(star, items));
         }
         if (star) {
             throw new QueryException("E106", "SELECT * cannot be used with a window");
         }
-        return bindWindowed(q, items, timeColumn, where);
+        return bindWindowed(q, items, sources, joinInfo, where);
     }
 
-    private BoundQuery bindWindowed(Query q, List<SelectItem> items, String timeColumn, Node where) {
+    private BoundQuery bindWindowed(
+            Query q, List<SelectItem> items, List<Source> sources, JoinInfo join, Node where) {
         WindowKind kind;
         long size = 0;
         long slide = 0;
@@ -171,15 +217,19 @@ final class Binder {
             }
             outputs.add(new Output(name, node, node.type()));
         }
-        return new BoundQuery(stream, timeColumn, where, kind, size, slide, keys, aggs, false, outputs);
+        return new BoundQuery(sources, join, where, kind, size, slide, keys, aggs, false, outputs);
     }
 
     private List<Output> unwindowedOutputs(boolean star, List<SelectItem> items) {
         List<Output> outputs = new ArrayList<>();
         if (star) {
-            for (int c = 0; c < schema.size(); c++) {
-                outputs.add(new Output(schema.name(c), new Nodes.Col(c, SqlType.ofColumn(schema, c)),
-                        SqlType.ofColumn(schema, c)));
+            for (Side side : sides) {
+                Schema schema = side.schema();
+                for (int c = 0; c < schema.size(); c++) {
+                    String name = sides.size() == 1 ? schema.name(c) : side.alias() + "." + schema.name(c);
+                    SqlType type = SqlType.ofColumn(schema, c);
+                    outputs.add(new Output(name, new Nodes.Col(side.offset() + c, type), type));
+                }
             }
             return outputs;
         }
@@ -198,14 +248,13 @@ final class Binder {
 
     // ---- event time, durations ----
 
-    private String timeColumn(Query q) {
-        Optional<String> chosen = q.from().timestampColumn();
+    private static String timeColumn(StreamDef stream, TableRef ref) {
+        Schema schema = stream.schema();
+        Optional<String> chosen = ref.timestampColumn();
         String column = chosen.or(stream::defaultTimeColumn).orElseThrow(() -> new QueryException("E109",
                 "stream '" + stream.name() + "' has no default event-time column and the query has no USE TIMESTAMP"));
-        int index;
-        try {
-            index = schema.indexOf(column);
-        } catch (SchemaException e) {
+        int index = indexOf(schema, column);
+        if (index < 0) {
             throw new QueryException("E110", "event-time column '" + column + "' does not exist in '" + stream.name() + "'");
         }
         SqlType type = SqlType.ofColumn(schema, index);
@@ -215,11 +264,21 @@ final class Binder {
         return column;
     }
 
+    /** Returns the position of {@code name} in {@code schema}, or -1. */
+    private static int indexOf(Schema schema, String name) {
+        try {
+            return schema.indexOf(name);
+        } catch (SchemaException e) {
+            return -1;
+        }
+    }
+
     private long ticks(DurationLiteral d, String what) {
-        OptionalLong ticks = stream.tickUnit().ticksIn(d);
+        TickUnit unit = sides.get(0).def().tickUnit();
+        OptionalLong ticks = unit.ticksIn(d);
         if (ticks.isEmpty()) {
             throw new QueryException("E107", what + " " + d + " is not a whole number of "
-                    + stream.tickUnit().name().toLowerCase(Locale.ROOT) + " ticks");
+                    + unit.name().toLowerCase(Locale.ROOT) + " ticks");
         }
         if (ticks.getAsLong() == 0) {
             throw new QueryException("E107", what + " must be positive, not " + d);
@@ -232,12 +291,7 @@ final class Binder {
     /** Rewrites an expression so equal expressions are equal records: no qualifiers, upper-case functions. */
     private Expr canon(Expr e) {
         return switch (e) {
-            case Expr.ColumnRef ref -> {
-                if (ref.qualifier().isPresent() && !ref.qualifier().get().equals(alias)) {
-                    throw new QueryException("E102", "unknown table or alias '" + ref.qualifier().get() + "'");
-                }
-                yield new Expr.ColumnRef(Optional.empty(), ref.name());
-            }
+            case Expr.ColumnRef ref -> qualify(ref);
             case Expr.FunctionCall f -> new Expr.FunctionCall(
                     f.name().toUpperCase(Locale.ROOT), f.star(), f.args().stream().map(this::canon).toList());
             case Expr.Binary b -> new Expr.Binary(b.op(), canon(b.left()), canon(b.right()));
@@ -245,6 +299,92 @@ final class Binder {
             case Expr.Between b -> new Expr.Between(canon(b.value()), canon(b.low()), canon(b.high()));
             default -> e;
         };
+    }
+
+    /**
+     * Gives a column reference the alias of the stream it belongs to. A name that exists in no stream
+     * is left unqualified (it may be {@code window_start} or {@code window_end}, or an error that the
+     * scope reports). A name in both streams of a join must be written with its alias.
+     */
+    private Expr.ColumnRef qualify(Expr.ColumnRef ref) {
+        if (ref.qualifier().isPresent()) {
+            Side side = sideNamed(ref.qualifier().get());
+            if (indexOf(side.schema(), ref.name()) < 0) {
+                throw new QueryException("E102", "unknown column '" + ref.name() + "' in '" + side.alias() + "'");
+            }
+            return ref;
+        }
+        Side found = null;
+        for (Side side : sides) {
+            if (indexOf(side.schema(), ref.name()) >= 0) {
+                if (found != null) {
+                    throw new QueryException("E102", "column '" + ref.name() + "' is ambiguous: it is in both '"
+                            + found.alias() + "' and '" + side.alias() + "'; write it with its alias");
+                }
+                found = side;
+            }
+        }
+        return found == null ? ref : new Expr.ColumnRef(Optional.of(found.alias()), ref.name());
+    }
+
+    private Side sideNamed(String alias) {
+        for (Side side : sides) {
+            if (side.alias().equals(alias)) {
+                return side;
+            }
+        }
+        throw new QueryException("E102", "unknown table or alias '" + alias + "'");
+    }
+
+    // ---- joins ----
+
+    /**
+     * Splits a canonical {@code ON} condition at its top-level {@code AND}s. An equality between a
+     * column of each stream is a join key; everything else is an extra condition on joined rows.
+     */
+    private void bindOn(Expr on, JoinInfo join, List<Node> extra) {
+        List<Expr> parts = new ArrayList<>();
+        flattenAnd(on, parts);
+        Side left = sides.get(0);
+        Side right = sides.get(1);
+        for (Expr part : parts) {
+            if (part instanceof Expr.Binary b && b.op() == BinaryOp.EQ
+                    && b.left() instanceof Expr.ColumnRef l && b.right() instanceof Expr.ColumnRef r
+                    && l.qualifier().isPresent() && r.qualifier().isPresent()
+                    && !l.qualifier().get().equals(r.qualifier().get())) {
+                Expr.ColumnRef lc = l.qualifier().get().equals(left.alias()) ? l : r;
+                Expr.ColumnRef rc = lc == l ? r : l;
+                int li = left.schema().indexOf(lc.name());
+                int ri = right.schema().indexOf(rc.name());
+                if (left.schema().type(li) != right.schema().type(ri)
+                        || !left.schema().javaType(li).equals(right.schema().javaType(ri))) {
+                    throw new QueryException("E105", "join key " + lc.qualifier().get() + "." + lc.name() + " ("
+                            + SqlType.ofColumn(left.schema(), li) + ") and " + rc.qualifier().get() + "." + rc.name()
+                            + " (" + SqlType.ofColumn(right.schema(), ri) + ") must have the same type");
+                }
+                join.leftKeys().add(lc.name());
+                join.rightKeys().add(rc.name());
+                continue;
+            }
+            Node condition = bind(part, new InputScope());
+            if (condition.type() != SqlType.BOOLEAN) {
+                throw new QueryException("E105", "ON must be BOOLEAN, not " + condition.type());
+            }
+            extra.add(condition);
+        }
+        if (join.leftKeys().isEmpty()) {
+            throw new QueryException("E105",
+                    "ON needs an equality between a column of each stream, such as a.id = b.id");
+        }
+    }
+
+    private static void flattenAnd(Expr e, List<Expr> out) {
+        if (e instanceof Expr.Binary b && b.op() == BinaryOp.AND) {
+            flattenAnd(b.left(), out);
+            flattenAnd(b.right(), out);
+        } else {
+            out.add(e);
+        }
     }
 
     // ---- aggregates ----
@@ -330,21 +470,17 @@ final class Binder {
     private final class InputScope implements Scope {
         @Override
         public Optional<Node> resolve(Expr e) {
-            if (e instanceof Expr.ColumnRef ref) {
-                int index;
-                try {
-                    index = schema.indexOf(ref.name());
-                } catch (SchemaException ex) {
-                    return Optional.empty();
-                }
-                return Optional.of(new Nodes.Col(index, SqlType.ofColumn(schema, index)));
+            if (e instanceof Expr.ColumnRef ref && ref.qualifier().isPresent()) {
+                Side side = sideNamed(ref.qualifier().get());
+                int index = side.schema().indexOf(ref.name());
+                return Optional.of(new Nodes.Col(side.offset() + index, SqlType.ofColumn(side.schema(), index)));
             }
             return Optional.empty();
         }
 
         @Override
         public Node unknownColumn(Expr.ColumnRef ref) {
-            throw new QueryException("E102", "unknown column '" + ref.name() + "' in stream '" + stream.name() + "'");
+            throw new QueryException("E102", "unknown column '" + ref.name() + "'");
         }
 
         @Override
@@ -393,10 +529,8 @@ final class Binder {
 
         @Override
         public Node unknownColumn(Expr.ColumnRef ref) {
-            try {
-                schema.indexOf(ref.name());
-            } catch (SchemaException ex) {
-                throw new QueryException("E102", "unknown column '" + ref.name() + "' in stream '" + stream.name() + "'");
+            if (ref.qualifier().isEmpty()) {
+                throw new QueryException("E102", "unknown column '" + ref.name() + "'");
             }
             throw new QueryException("E106",
                     "column '" + ref.name() + "' is not a grouping key, so it cannot appear outside an aggregate");
