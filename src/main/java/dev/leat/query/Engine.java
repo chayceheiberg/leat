@@ -18,6 +18,8 @@ package dev.leat.query;
 import dev.leat.batch.Batch;
 import dev.leat.batch.SchemaException;
 import dev.leat.ingest.Ingest;
+import dev.leat.ingest.RowWriter;
+import dev.leat.operator.Receiver;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
@@ -40,6 +42,11 @@ import java.util.Map;
  * <p>Each query has its own ingest stage, because queries may use different event-time columns, so
  * a pushed batch is copied for every reader but one. A query only sees data pushed after it was
  * added. A stream joined with itself is read twice and gets two copies.
+ *
+ * <p>If a stream's late policy is {@code SIDE_OUTPUT}, each query reading it needs its own
+ * {@link CompiledQuery#lateOutput(Receiver) lateOutput}, because lateness depends on the query's
+ * event-time column. Call it before pushing data. {@link #rows(String)} gives a writer for pushing
+ * single rows.
  *
  * <p>The engine's methods are synchronized, so registering, adding queries and pushing may come
  * from different threads, but data for a stream should be pushed by one thread at a time to keep
@@ -131,6 +138,21 @@ public final class Engine implements AutoCloseable {
             to.get(i).onBatch(batch.copy());
         }
         to.get(to.size() - 1).onBatch(batch);
+    }
+
+    /**
+     * Returns a writer that pushes single rows into {@code stream}, as if by {@link #push}. The
+     * writer collects rows into batches of the stream's batch size, so call its {@code flush()} when
+     * you want them delivered. Source watermarks written with it reach every reading query.
+     *
+     * @throws IllegalArgumentException if the stream is not registered
+     */
+    public synchronized RowWriter rows(String stream) {
+        StreamDef def = streams.get(stream);
+        if (def == null) {
+            throw new IllegalArgumentException("no stream called '" + stream + "'");
+        }
+        return new RowWriter(batch -> push(stream, batch), def.schema(), def.ingest().batchSize());
     }
 
     /** Ends every query, emitting what each still holds. Closing twice does nothing. */

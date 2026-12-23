@@ -22,6 +22,9 @@ import dev.leat.batch.Batch;
 import dev.leat.batch.BatchPool;
 import dev.leat.batch.Schema;
 import dev.leat.batch.SchemaException;
+import dev.leat.ingest.IngestSettings;
+import dev.leat.ingest.LatePolicy;
+import dev.leat.ingest.RowWriter;
 import dev.leat.operator.Receiver;
 import dev.leat.time.EventKind;
 import java.util.ArrayList;
@@ -196,5 +199,87 @@ class EngineTest {
         assertThrows(IllegalStateException.class, () -> engine.push("ticks", ticks()));
         assertThrows(IllegalStateException.class, () -> engine.query("SELECT v FROM ticks"));
         assertThrows(IllegalStateException.class, () -> engine.register(StreamDef.of("x", TICKS, TickUnit.MILLISECONDS)));
+    }
+
+    private static Engine sideOutputEngine() {
+        return new Engine().register(StreamDef.of("ticks", TICKS, TickUnit.MILLISECONDS)
+                .withDefaultTimeColumn("ts")
+                .withIngest(IngestSettings.defaults().withLatePolicy(LatePolicy.SIDE_OUTPUT)));
+    }
+
+    @Test
+    void lateRowsGoToEachQuerysOwnSideOutput() {
+        Engine engine = sideOutputEngine();
+        Rows byTsOut = new Rows();
+        Rows byTsLate = new Rows();
+        Rows byAltOut = new Rows();
+        Rows byAltLate = new Rows();
+        CompiledQuery byTs = engine.query("SELECT v FROM ticks");
+        byTs.output(byTsOut);
+        byTs.lateOutput(byTsLate);
+        CompiledQuery byAlt = engine.query("SELECT v FROM ticks USE TIMESTAMP alt");
+        byAlt.output(byAltOut);
+        byAlt.lateOutput(byAltLate);
+        engine.push("ticks", ticks(tick(10, 20, "a", 1), tick(20, 10, "a", 2)));
+        engine.close();
+        assertEquals(List.of("1", "2"), byTsOut.data);
+        assertEquals(List.of(), byTsLate.data);
+        assertEquals(List.of("1"), byAltOut.data);
+        // Late rows keep the stream's schema: ts, alt, symbol, v.
+        assertEquals(List.of("20|10|a|2"), byAltLate.data);
+    }
+
+    @Test
+    void aSideOutputStreamNeedsALateOutputBeforeData() {
+        Engine engine = sideOutputEngine();
+        engine.query("SELECT v FROM ticks").output(new Rows());
+        assertThrows(IllegalStateException.class, () -> engine.push("ticks", ticks(tick(1, 0, "a", 1))));
+    }
+
+    @Test
+    void lateOutputByAliasWorksForJoinsAndTheSingleFormRejectsThem() {
+        Engine engine = sideOutputEngine();
+        CompiledQuery q = engine.query(
+                "SELECT a.v AS x FROM ticks AS a JOIN ticks AS b ON a.symbol = b.symbol WITHIN 1ms");
+        assertThrows(IllegalStateException.class, () -> q.lateOutput(new Rows()));
+        assertThrows(IllegalArgumentException.class, () -> q.lateOutput("zzz", new Rows()));
+        Rows late = new Rows();
+        q.lateOutput("a", new Rows()).lateOutput("b", late);
+        q.output(new Rows());
+        engine.push("ticks", ticks(tick(5, 0, "s", 1), tick(2, 0, "s", 2)));
+        engine.close();
+        assertEquals(List.of("2|0|s|2"), late.data);
+    }
+
+    @Test
+    void theRowWriterFeedsEveryReadingQuery() {
+        Engine engine = new Engine().register(StreamDef.of("ticks", TICKS, TickUnit.MILLISECONDS)
+                .withDefaultTimeColumn("ts").withIngest(IngestSettings.defaults().withBatchSize(2)));
+        Rows one = engine.query("SELECT symbol, v FROM ticks").output(new Rows());
+        Rows two = engine.query("SELECT v FROM ticks").output(new Rows());
+        RowWriter w = engine.rows("ticks");
+        for (int i = 0; i < 5; i++) {
+            w.setLong("ts", i).setObject("symbol", "s" + i).setInt("v", i).append();
+        }
+        w.flush();
+        engine.close();
+        assertEquals(List.of("s0|0", "s1|1", "s2|2", "s3|3", "s4|4"), one.data);
+        assertEquals(List.of("0", "1", "2", "3", "4"), two.data);
+        assertThrows(IllegalArgumentException.class, () -> engine.rows("nope"));
+    }
+
+    @Test
+    void theRowWriterWorksWithNoReadersAndCarriesSourceWatermarks() {
+        Engine engine = engine();
+        RowWriter w = engine.rows("ticks");
+        w.setLong("ts", 1).append();
+        w.flush();
+        Rows out = engine.query("SELECT COUNT(*) AS n FROM ticks GROUP BY TUMBLE(10ms)").output(new Rows());
+        w.setLong("ts", 3).append();
+        w.watermark(10);
+        w.flush();
+        // The source watermark closes the window without waiting for close().
+        assertEquals(List.of("1"), out.data);
+        engine.close();
     }
 }

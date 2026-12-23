@@ -82,6 +82,24 @@ public final class CompiledQuery {
         return inputs.get(i);
     }
 
+    /**
+     * Sets where late rows of the query's only input go, for a stream whose late policy is
+     * {@code SIDE_OUTPUT}. Late rows keep the stream's schema. A query on such a stream fails on its
+     * first batch if this was not called.
+     *
+     * @throws IllegalStateException if the query is a join; use {@link #lateOutput(String, Receiver)}
+     */
+    public CompiledQuery lateOutput(Receiver receiver) {
+        input().lateOutput(receiver);
+        return this;
+    }
+
+    /** Sets where late rows of the input called {@code alias} go. See {@link #lateOutput(Receiver)}. */
+    public CompiledQuery lateOutput(String alias, Receiver receiver) {
+        input(alias).lateOutput(receiver);
+        return this;
+    }
+
     /** Returns the table aliases of the query's inputs, left first. */
     public List<String> inputAliases() {
         return aliases;
