@@ -27,6 +27,7 @@ import dev.leat.ingest.LatePolicy;
 import dev.leat.ingest.RowWriter;
 import dev.leat.operator.Receiver;
 import dev.leat.time.EventKind;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -37,7 +38,15 @@ class EngineTest {
             .addLong("ts").addLong("alt").addObject("symbol", String.class).addInt("v").build();
 
     private static final class Rows implements Receiver {
-        final List<String> data = new ArrayList<>();
+        final List<String> data = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+        int size() {
+            return data.size();
+        }
+
+        List<String> snapshot() {
+            return List.copyOf(data);
+        }
 
         @Override
         public void onBatch(Batch b) {
@@ -261,25 +270,151 @@ class EngineTest {
         for (int i = 0; i < 5; i++) {
             w.setLong("ts", i).setObject("symbol", "s" + i).setInt("v", i).append();
         }
-        w.flush();
-        engine.close();
+        engine.close(); // sends the last, partly filled batch
         assertEquals(List.of("s0|0", "s1|1", "s2|2", "s3|3", "s4|4"), one.data);
         assertEquals(List.of("0", "1", "2", "3", "4"), two.data);
         assertThrows(IllegalArgumentException.class, () -> engine.rows("nope"));
     }
 
     @Test
-    void theRowWriterWorksWithNoReadersAndCarriesSourceWatermarks() {
+    void aWatermarkSendsTheRowsBeforeItAndClosesWindowsWithoutClose() {
         Engine engine = engine();
+        Rows out = engine.query("SELECT COUNT(*) AS n FROM ticks GROUP BY TUMBLE(10ms)").output(new Rows());
         RowWriter w = engine.rows("ticks");
         w.setLong("ts", 1).append();
-        w.flush();
-        Rows out = engine.query("SELECT COUNT(*) AS n FROM ticks GROUP BY TUMBLE(10ms)").output(new Rows());
         w.setLong("ts", 3).append();
+        assertEquals(List.of(), out.data);
         w.watermark(10);
-        w.flush();
-        // The source watermark closes the window without waiting for close().
-        assertEquals(List.of("1"), out.data);
+        assertEquals(List.of("2"), out.data);
         engine.close();
+    }
+
+    @Test
+    void partlyFilledBatchesWaitWithoutMaxDelay() throws InterruptedException {
+        Engine engine = engine();
+        Rows out = engine.query("SELECT v FROM ticks").output(new Rows());
+        RowWriter w = engine.rows("ticks");
+        w.setLong("ts", 1).setInt("v", 1).append();
+        w.setLong("ts", 5).setInt("v", 5).append();
+        Thread.sleep(150);
+        assertEquals(0, out.size());
+        engine.close();
+        assertEquals(List.of("1", "5"), out.snapshot());
+    }
+
+    @Test
+    void maxDelaySendsAPartlyFilledBatchWithoutClose() throws InterruptedException {
+        Engine engine = engine().maxDelay(Duration.ofMillis(20));
+        try {
+            Rows out = engine.query("SELECT v FROM ticks").output(new Rows());
+            RowWriter w = engine.rows("ticks");
+            w.setLong("ts", 1).setInt("v", 1).append();
+            w.setLong("ts", 5).setInt("v", 5).append(); // releases row 1: its time is behind the watermark
+            assertEventually(() -> out.size() >= 1);
+            assertEquals(List.of("1"), out.snapshot());
+        } finally {
+            engine.close();
+        }
+    }
+
+    @Test
+    void maxDelayDoesNotLoseAHalfBuiltRow() throws InterruptedException {
+        Engine engine = engine().maxDelay(Duration.ofMillis(5));
+        Rows out = engine.query("SELECT symbol, v FROM ticks").output(new Rows());
+        RowWriter w = engine.rows("ticks");
+        w.setLong("ts", 1).setObject("symbol", "a").setInt("v", 1).append();
+        w.setLong("ts", 2); // half built; several timer ticks pass
+        Thread.sleep(100);
+        w.setObject("symbol", "b").setInt("v", 2).append();
+        engine.close();
+        assertEquals(List.of("a|1", "b|2"), out.snapshot());
+    }
+
+    @Test
+    void aBackgroundFailureIsThrownFromTheNextPushAndClose() throws InterruptedException {
+        Engine engine = new Engine().register(StreamDef.of("ticks", TICKS, TickUnit.MILLISECONDS)
+                .withDefaultTimeColumn("ts")
+                .withIngest(IngestSettings.defaults().withLatePolicy(LatePolicy.FAIL)));
+        engine.maxDelay(Duration.ofMillis(5));
+        engine.query("SELECT v FROM ticks").output(new Rows());
+        RowWriter w = engine.rows("ticks");
+        w.setLong("ts", 10).append();
+        w.setLong("ts", 1).append(); // late: fails when the timer sends the batch
+        IllegalStateException e = null;
+        for (int i = 0; i < 200 && e == null; i++) {
+            try {
+                engine.push("ticks", ticks());
+            } catch (IllegalStateException failure) {
+                e = failure;
+            }
+            Thread.sleep(10);
+        }
+        assertEquals(dev.leat.ingest.LateEventException.class, e.getCause().getClass());
+        engine.close();
+    }
+
+    @Test
+    void maxDelayChecksItsArguments() {
+        Engine engine = engine();
+        assertThrows(IllegalArgumentException.class, () -> engine.maxDelay(Duration.ZERO));
+        assertThrows(IllegalArgumentException.class, () -> engine.maxDelay(Duration.ofMillis(-1)));
+        engine.maxDelay(Duration.ofSeconds(1));
+        assertThrows(IllegalStateException.class, () -> engine.maxDelay(Duration.ofSeconds(1)));
+        engine.close();
+        assertThrows(IllegalStateException.class, () -> engine.maxDelay(Duration.ofSeconds(1)));
+    }
+
+    private static void assertEventually(java.util.function.BooleanSupplier condition) throws InterruptedException {
+        for (int i = 0; i < 300 && !condition.getAsBoolean(); i++) {
+            Thread.sleep(10);
+        }
+        org.junit.jupiter.api.Assertions.assertTrue(condition.getAsBoolean(), "condition not met in 3 s");
+    }
+
+    @Test
+    void rowHandlersSeeResultsAndLateRowsWithoutAnyBatchHandling() {
+        Engine engine = sideOutputEngine();
+        List<String> out = new ArrayList<>();
+        List<String> late = new ArrayList<>();
+        List<Long> watermarks = new ArrayList<>();
+        engine.query("SELECT symbol, v FROM ticks WHERE v > 1")
+                .onRow(new RowHandler() {
+                    @Override
+                    public void onRow(Row row) {
+                        out.add(row.getString("symbol") + row.getInt("v"));
+                    }
+
+                    @Override
+                    public void onWatermark(long time) {
+                        watermarks.add(time);
+                    }
+                })
+                .onLateRow(row -> late.add(row.getString("symbol") + row.getLong("ts")));
+        RowWriter w = engine.rows("ticks");
+        w.setLong("ts", 10).setObject("symbol", "a").setInt("v", 1).append();
+        w.setLong("ts", 11).setObject("symbol", "b").setInt("v", 2).append();
+        w.setLong("ts", 3).setObject("symbol", "c").setInt("v", 3).append(); // late
+        engine.close();
+        assertEquals(List.of("b2"), out);
+        assertEquals(List.of("c3"), late);
+        assertEquals(Long.MAX_VALUE, watermarks.get(watermarks.size() - 1));
+    }
+
+    @Test
+    void lateRowHandlersByAliasAndArgumentChecks() {
+        Engine engine = sideOutputEngine();
+        CompiledQuery q = engine.query(
+                "SELECT a.v AS x FROM ticks AS a JOIN ticks AS b ON a.symbol = b.symbol WITHIN 1ms");
+        assertThrows(IllegalStateException.class, () -> q.onLateRow(row -> {}));
+        assertThrows(IllegalArgumentException.class, () -> q.onLateRow("zzz", row -> {}));
+        assertThrows(IllegalArgumentException.class, () -> q.onRow(null));
+        List<String> late = new ArrayList<>();
+        q.onLateRow("a", row -> {}).onLateRow("b", row -> late.add("b" + row.getLong("ts")));
+        q.onRow(row -> {});
+        RowWriter w = engine.rows("ticks");
+        w.setLong("ts", 9).setObject("symbol", "s").append();
+        w.setLong("ts", 2).setObject("symbol", "s").append();
+        engine.close();
+        assertEquals(List.of("b2"), late);
     }
 }

@@ -17,17 +17,14 @@ package dev.leat;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-import dev.leat.batch.Batch;
 import dev.leat.batch.Schema;
 import dev.leat.ingest.IngestSettings;
 import dev.leat.ingest.LatePolicy;
 import dev.leat.ingest.RowWriter;
-import dev.leat.operator.Receiver;
 import dev.leat.query.CompiledQuery;
 import dev.leat.query.Engine;
 import dev.leat.query.StreamDef;
 import dev.leat.query.TickUnit;
-import dev.leat.time.EventKind;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -55,23 +52,9 @@ class QuickstartTest {
                 GROUP BY symbol, TUMBLE(1s)
                 """);
         List<String> results = new ArrayList<>();
-        query.output((Receiver) batch -> {
-            for (int row = 0; row < batch.count(); row++) {
-                if (batch.kind(row) == EventKind.WATERMARK) {
-                    continue; // a promise that time has passed; no data
-                }
-                int symbol = query.outputSchema().indexOf("symbol");
-                int n = query.outputSchema().indexOf("n");
-                int volume = query.outputSchema().indexOf("volume");
-                int avg = query.outputSchema().indexOf("avg_price");
-                int start = query.outputSchema().indexOf("window_start");
-                results.add(batch.objectColumn(symbol).values()[row]
-                        + " [" + batch.longColumn(start).values()[row] + ") n=" + batch.longColumn(n).values()[row]
-                        + " volume=" + batch.longColumn(volume).values()[row]
-                        + " avg=" + batch.doubleColumn(avg).values()[row]);
-            }
-            batch.release(); // whoever receives a batch releases it
-        });
+        query.onRow(row -> results.add(row.getString("symbol")
+                + " [" + row.getLong("window_start") + ") n=" + row.getLong("n")
+                + " volume=" + row.getLong("volume") + " avg=" + row.getDouble("avg_price")));
 
         // 3. Push events.
         RowWriter rows = engine.rows("trades");
@@ -79,7 +62,6 @@ class QuickstartTest {
         rows.setLong("ts", 400).setObject("symbol", "ACME").setDouble("price", 12.0).setInt("qty", 3).append();
         rows.setLong("ts", 900).setObject("symbol", "ZED").setDouble("price", 7.5).setInt("qty", 1).append();
         rows.setLong("ts", 1200).setObject("symbol", "ACME").setDouble("price", 11.0).setInt("qty", 2).append();
-        rows.flush();
 
         // 4. End the stream. Windows still open are emitted.
         engine.close();
@@ -106,22 +88,10 @@ class QuickstartTest {
                 """);
         List<String> matches = new ArrayList<>();
         List<String> tooLate = new ArrayList<>();
-        query.output((Receiver) batch -> {
-            for (int row = 0; row < batch.count(); row++) {
-                if (batch.kind(row) != EventKind.WATERMARK) {
-                    matches.add(batch.objectColumn(0).values()[row] + " " + batch.doubleColumn(1).values()[row]
-                            + " " + batch.doubleColumn(2).values()[row]);
-                }
-            }
-            batch.release();
-        });
-        // Late rows come back with the stream's own schema (ts, symbol, bid).
-        query.lateOutput("q", (Receiver) batch -> {
-            for (int row = 0; row < batch.count(); row++) {
-                tooLate.add("quote at " + batch.longColumn(0).values()[row]);
-            }
-            batch.release();
-        });
+        query.onRow(row -> matches.add(row.getString("symbol") + " " + row.getDouble("price")
+                + " " + row.getDouble("bid")));
+        // Late rows come back with the stream's own columns (ts, symbol, bid).
+        query.onLateRow("q", row -> tooLate.add("quote at " + row.getLong("ts")));
 
         RowWriter t = engine.rows("trades");
         RowWriter q = engine.rows("quotes");
@@ -129,8 +99,6 @@ class QuickstartTest {
         q.setLong("ts", 9).setObject("symbol", "A").setDouble("bid", 4.9).append();
         q.setLong("ts", 13).setObject("symbol", "A").setDouble("bid", 5.1).append();
         q.setLong("ts", 1).setObject("symbol", "A").setDouble("bid", 0.1).append(); // 12 behind: too late
-        t.flush();
-        q.flush();
         engine.close();
 
         assertEquals(List.of("A 5.0 4.9"), matches);

@@ -40,16 +40,13 @@ CompiledQuery query = engine.query("""
         FROM trades
         GROUP BY symbol, TUMBLE(1s)
         """);
-query.output((Receiver) batch -> {
-    // read columns by index: query.outputSchema().indexOf("n"), ...
-    batch.release(); // whoever receives a batch releases it
-});
+query.onRow(row -> System.out.println(
+        row.getString("symbol") + " " + row.getLong("n") + " " + row.getDouble("avg_price")));
 
 RowWriter rows = engine.rows("trades");
 rows.setLong("ts", 100).setObject("symbol", "ACME").setDouble("price", 10.0).setInt("qty", 5).append();
 rows.setLong("ts", 400).setObject("symbol", "ACME").setDouble("price", 12.0).setInt("qty", 3).append();
 rows.setLong("ts", 1200).setObject("symbol", "ACME").setDouble("price", 11.0).setInt("qty", 2).append();
-rows.flush();
 
 engine.close(); // ends the stream: open windows are emitted
 ```
@@ -57,7 +54,7 @@ engine.close(); // ends the stream: open windows are emitted
 This produces `ACME [0) n=2 volume=8 avg=11.0` and `ACME [1000) n=1 volume=2 avg=11.0`. The
 complete, tested version of this example is
 [QuickstartTest](src/test/java/dev/leat/QuickstartTest.java). The [user guide](docs/guide.md)
-explains each step, joins, late data, and the rules for who releases a batch.
+explains each step, joins, and late data. Callers read and write rows; batches stay inside the engine.
 
 ## Documentation
 

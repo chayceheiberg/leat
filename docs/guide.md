@@ -52,33 +52,24 @@ CompiledQuery query = engine.query("""
         GROUP BY symbol, TUMBLE(1s)
         """);
 
-query.output((Receiver) batch -> {
-    int symbol = query.outputSchema().indexOf("symbol");
-    int n = query.outputSchema().indexOf("n");
-    for (int row = 0; row < batch.count(); row++) {
-        if (batch.kind(row) == EventKind.WATERMARK) {
-            continue;
-        }
-        System.out.println(batch.objectColumn(symbol).values()[row] + " " + batch.longColumn(n).values()[row]);
-    }
-    batch.release();
-});
+query.onRow(row -> System.out.println(row.getString("symbol") + " " + row.getLong("n")));
 ```
 
 Things to know about results:
 
-- **Batches, not rows.** Results arrive in batches, in columnar form. Read a column with the typed
-  accessor for its type (`longColumn`, `doubleColumn`, `objectColumn`, ...) and index it by row.
-  `query.outputSchema()` and `query.outputNames()` describe the columns; `query.outputTypes()`
-  gives the query-language types.
-- **Watermark rows.** Batches can contain rows of kind `WATERMARK`, which carry no data. They say
-  "no later result will have an earlier time than this". Skip them unless you want the promise.
-- **Filtered rows.** A row whose `filtered()` bit is set has been removed by a filter and must be
-  skipped. A row is live when `batch.isLive(row)` is true.
+- **Rows, with typed getters.** Read a column by name or position with the getter for its type:
+  `getLong`, `getInt`, `getDouble`, `getBoolean`, `getString`, `getObject`. They are strict, so
+  `getLong` on an `INT` column throws `SchemaException`. `row.eventTime()` is the row's event time.
+  `query.outputNames()` and `query.outputTypes()` describe the columns.
+- **A row is valid only inside the callback.** The same `Row` object is reused to avoid allocating
+  one per result, and using it afterwards throws `IllegalStateException`. Call `row.copy()` to keep
+  one.
+- **Watermarks.** To also hear them, pass an object implementing `RowHandler` instead of a lambda
+  and override `onWatermark(long time)`: "no later result will have an earlier time than this". A
+  windowed query uses it to say a window is final. Most callers ignore it.
 - **Window columns.** `window_start` and `window_end` are in the output only if you select them.
-- **Release the batch.** Whoever receives a batch is responsible for calling `batch.release()`,
-  which returns it to a pool for reuse. Do not touch a batch after releasing it. Set `output`
-  before you push any data.
+- **No batches to manage.** The engine releases its batches itself, even if your handler throws.
+  Set `onRow` before you push any data.
 - **Order.** Results are in non-decreasing event-time order.
 - **Each window is emitted once**, when it is complete. There are no early or updated results.
 
@@ -92,16 +83,29 @@ There are two ways. Both end up in the same place.
 RowWriter rows = engine.rows("trades");
 rows.setLong("ts", 100).setObject("symbol", "ACME").setDouble("price", 10.0).setInt("qty", 5).append();
 rows.setLong("ts", 400).setObject("symbol", "ACME").setDouble("price", 12.0).setInt("qty", 3).append();
-rows.flush();
 ```
 
 Setters check the column type and throw `SchemaException` on a mismatch. Any column you do not
-set is `0`, `false`, or `null` for that row. The writer collects rows into a batch and sends it
-when it is full or when you call `flush()`; nothing is sent otherwise, so flush before you wait for
-results and before you close. `rows.watermark(t)` adds a watermark row that you, the source, are
-promising (section 6).
+set is `0`, `false`, or `null` for that row. `rows.watermark(t)` adds a watermark row that you, the
+source, are promising (section 6).
 
-**Whole batches**, which is faster when you already have columnar data:
+There is no flush. The writer collects rows into a batch and the engine sends it on when the batch
+fills, when you write a watermark, and when you close the engine. Delivery time never changes the
+results, which depend only on event time. It does change when you *see* them: on a slow live feed,
+a half-full batch can sit for a long time. For that, tell the engine how long a row may wait:
+
+```java
+Engine engine = new Engine().maxDelay(Duration.ofMillis(50));
+```
+
+The engine then sends any partial batch whose oldest row has waited that long (checked about twice
+per delay), using one background daemon thread that `close()` stops. It is off by default, because
+it makes the moment of delivery depend on the clock, so two runs may split batches differently. A
+failure on that thread, such as a late row under the `FAIL` policy, is thrown from the next `push`
+or from `close()`. A row you are still setting is never sent half built.
+
+**Whole batches (advanced).** If you already hold columnar data you can skip the row writer, at
+the price of managing a batch yourself. Most callers should use the writer above:
 
 ```java
 Batch batch = Batch.create(trades, 1024);
@@ -112,15 +116,15 @@ batch.objectColumn(1).values()[row] = "ACME";
 engine.push("trades", batch);
 ```
 
-`push` takes the batch. Do not use it afterwards. If several queries read the stream the engine
+`push` takes the batch, so do not use it afterwards. If several queries read the stream the engine
 copies it for all but the last, so each query gets its own.
 
 Use one thread at a time for each stream. The engine's methods are synchronized, so different
 threads may add queries or push to different streams, but two threads pushing to one stream would
 interleave their data.
 
-When the stream is over, call `engine.close()`. Every window still open is emitted, then a final
-watermark. Closing twice does nothing.
+When the stream is over, call `engine.close()`. It sends what the writers still hold, emits every
+window still open, then a final watermark. Closing twice does nothing.
 
 ## 5. Several queries, joins, self-joins
 
@@ -148,7 +152,7 @@ CompiledQuery query = engine.query("""
 The bound is inclusive and symmetric, and the joined row's event time is the later of the two.
 Joining a stream with itself works too (`FROM trades AS a JOIN trades AS b ...`); the engine gives
 each side its own copy. Inputs are named by alias, which matters for late rows below
-(`query.lateOutput("q", receiver)`).
+(`query.onLateRow("q", handler)`).
 
 ## 6. Time, slack, and late data
 
@@ -179,9 +183,9 @@ Late rows are never part of a result. With `SIDE_OUTPUT`, set where they go on e
 reads the stream, before pushing data:
 
 ```java
-query.lateOutput("q", (Receiver) batch -> {   // or query.lateOutput(receiver) for one input
-    // late rows have the stream's schema: ts, symbol, bid
-    batch.release();
+query.onLateRow("q", row -> {   // or query.onLateRow(handler) for a single-stream query
+    // late rows have the stream's own columns: ts, symbol, bid
+    System.out.println("late: " + row.getLong("ts"));
 });
 ```
 

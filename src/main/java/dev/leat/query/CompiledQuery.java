@@ -24,10 +24,10 @@ import java.util.List;
 /**
  * A query turned into a running pipeline of operators.
  *
- * <p>Connect where results go with {@link #output(Receiver)}, push raw batches of the query's stream
- * into {@link #input()}, and call {@link #close()} when the stream ends. Results arrive in batches
- * with {@link #outputSchema()}, in event-time order, with watermark rows mixed in; whoever receives a
- * batch releases it.
+ * <p>Say where results go with {@link #onRow(RowHandler)}. Callers of an {@link Engine} never
+ * handle batches: results arrive as {@link Row}s and the engine takes care of the batches behind
+ * them. The batch-level methods ({@link #output(Receiver)}, {@link #input()}) are for building
+ * pipelines out of operators and for tests.
  *
  * <p>Like the operators it is made of, a compiled query is fed by one thread at a time, apart from
  * {@link #close()}, which may be called from another thread.
@@ -83,9 +83,7 @@ public final class CompiledQuery {
     }
 
     /**
-     * Sets where late rows of the query's only input go, for a stream whose late policy is
-     * {@code SIDE_OUTPUT}. Late rows keep the stream's schema. A query on such a stream fails on its
-     * first batch if this was not called.
+     * Advanced: like {@link #onLateRow(RowHandler)} but receives batches, which it must release.
      *
      * @throws IllegalStateException if the query is a join; use {@link #lateOutput(String, Receiver)}
      */
@@ -94,7 +92,7 @@ public final class CompiledQuery {
         return this;
     }
 
-    /** Sets where late rows of the input called {@code alias} go. See {@link #lateOutput(Receiver)}. */
+    /** Advanced: like {@link #onLateRow(String, RowHandler)} but receives batches. */
     public CompiledQuery lateOutput(String alias, Receiver receiver) {
         input(alias).lateOutput(receiver);
         return this;
@@ -113,7 +111,37 @@ public final class CompiledQuery {
         return streams;
     }
 
-    /** Sets where results are sent, and returns {@code receiver}. Call this before pushing data. */
+    /**
+     * Sets where result rows go, in event-time order. Call this before pushing data. Rows are only
+     * valid inside the handler; see {@link Row}.
+     */
+    public CompiledQuery onRow(RowHandler handler) {
+        last.connect(new RowDispatch(handler));
+        return this;
+    }
+
+    /**
+     * Sets where late rows of the query's only input go, when its stream's late policy is
+     * {@code SIDE_OUTPUT}. They are rows of the stream, with the stream's columns. A query on such
+     * a stream fails on its first batch if this was not called.
+     *
+     * @throws IllegalStateException if the query is a join; use {@link #onLateRow(String, RowHandler)}
+     */
+    public CompiledQuery onLateRow(RowHandler handler) {
+        input().lateOutput(new RowDispatch(handler));
+        return this;
+    }
+
+    /** Sets where late rows of the input called {@code alias} go. See {@link #onLateRow(RowHandler)}. */
+    public CompiledQuery onLateRow(String alias, RowHandler handler) {
+        input(alias).lateOutput(new RowDispatch(handler));
+        return this;
+    }
+
+    /**
+     * Advanced: sets where result batches are sent, and returns {@code receiver}. Whoever receives a
+     * batch must release it. Most callers want {@link #onRow(RowHandler)}.
+     */
     public <R extends Receiver> R output(R receiver) {
         return last.connect(receiver);
     }

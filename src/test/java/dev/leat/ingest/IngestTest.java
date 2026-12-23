@@ -621,6 +621,51 @@ class IngestTest {
     }
 
     @Test
+    void closeSendsWhatRowWritersStillHold() {
+        Recorder out = new Recorder();
+        Ingest in = ingest(IngestSettings.defaults(), out);
+        RowWriter w = in.rows();
+        w.setLong(0, 1).setInt(1, 10).append();
+        w.setLong(0, 2).setInt(1, 20).append();
+        assertEquals(List.of(), out.rows);
+        in.close();
+        assertEquals(List.of("1:10", "W2", "2:20", "W" + END), out.rows);
+    }
+
+    @Test
+    void aWatermarkSendsTheRowsBeforeItAtOnce() {
+        Recorder out = new Recorder();
+        RowWriter w = ingest(IngestSettings.defaults(), out).rows();
+        w.setLong(0, 1).setInt(1, 10).append();
+        w.watermark(5);
+        assertEquals(List.of("1:10", "W5"), out.rows);
+    }
+
+    @Test
+    void ageBasedFlushSkipsAHalfBuiltRowAndSendsOnceTheRowIsDone() {
+        Schema schema = Schema.builder().addLong("ts").addInt("tag").build();
+        List<String> sent = new ArrayList<>();
+        List<RowWriter.Control> control = new ArrayList<>();
+        RowWriter w = new RowWriter(batch -> {
+            for (int r = 0; r < batch.count(); r++) {
+                sent.add(batch.longColumn(0).values()[r] + ":" + batch.intColumn(1).values()[r]);
+            }
+            batch.release();
+        }, schema, 8, control::add);
+        w.setLong(0, 1).setInt(1, 10).append();
+        w.setLong(0, 2); // half built
+        control.get(0).flushIfOlderThan(0);
+        assertEquals(List.of(), sent);
+        w.setInt(1, 20).append();
+        control.get(0).flushIfOlderThan(Long.MAX_VALUE); // not old enough
+        assertEquals(List.of(), sent);
+        control.get(0).flushIfOlderThan(0);
+        assertEquals(List.of("1:10", "2:20"), sent);
+        control.get(0).flushIfOlderThan(0); // nothing left; does nothing
+        assertEquals(2, sent.size());
+    }
+
+    @Test
     void rowWriterChecksTypes() {
         RowWriter w = ingest(IngestSettings.defaults(), new Recorder()).rows();
         assertThrows(SchemaException.class, () -> w.setInt("ts", 1));
