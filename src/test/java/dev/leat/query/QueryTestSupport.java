@@ -51,9 +51,15 @@ final class QueryTestSupport {
 
     /** Like {@link #run(Class, List, String)}, with the stream registered under {@code stream}. */
     static <R extends Record> List<String> run(String stream, Class<R> type, List<R> data, String sql) {
+        return run(StreamDef.of(stream, type, TickUnit.MILLISECONDS).withDefaultTimeColumn("ts"), type, data, sql);
+    }
+
+    /** Like {@link #run(Class, List, String)}, with the stream exactly as {@code def} registers it. */
+    static <R extends Record> List<String> run(StreamDef def, Class<R> type, List<R> data, String sql) {
+        String stream = def.name();
         List<String> rows = new ArrayList<>();
         try (Engine engine = new Engine()) {
-            engine.register(StreamDef.of(stream, type, TickUnit.MILLISECONDS).withDefaultTimeColumn("ts"));
+            engine.register(def);
             CompiledQuery q = engine.query(sql);
             List<SqlType> types = q.outputTypes();
             q.onRow(row -> {

@@ -18,6 +18,7 @@ package dev.leat.query;
 import static dev.leat.query.QueryTestSupport.run;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import dev.leat.ingest.IngestSettings;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
@@ -232,6 +233,208 @@ class SimpleSelectTest {
     @Test
     void anAliasMayNotBeAReservedWord() {
         assertEquals("E001", code("SELECT symbol FROM Input1 AS select"));
+    }
+
+    // ---- nulls and event time ----------------------------------------------------------------
+    //
+    //  ts  alt  venue  bid   size  live
+    //   1   30  NYSE   10.0  100   true
+    //   2   10  null   11.5  null  false
+    //   3   20  LSE    null  300   null
+    //   4   40  null   null  null  null
+    //   5   50  NYSE    9.0   50   true
+    //
+    // `ts` is the default event-time column; `alt` is a second one for USE TIMESTAMP.
+
+    record Quote(long ts, long alt, String venue, Double bid, Integer size, Boolean live) {}
+
+    private static final List<Quote> QUOTES = List.of(
+            new Quote(1, 30, "NYSE", 10.0, 100, true),
+            new Quote(2, 10, null, 11.5, null, false),
+            new Quote(3, 20, "LSE", null, 300, null),
+            new Quote(4, 40, null, null, null, null),
+            new Quote(5, 50, "NYSE", 9.0, 50, true));
+
+    private static StreamDef quotes() {
+        return StreamDef.of("Input1", Quote.class, TickUnit.MILLISECONDS).withDefaultTimeColumn("ts");
+    }
+
+    private static List<String> n(String sql) {
+        return run(quotes(), Quote.class, QUOTES, sql);
+    }
+
+    private static String codeQ(String sql) {
+        try (Engine engine = new Engine()) {
+            engine.register(quotes());
+            engine.query(sql).onRow(r -> { });
+            return "none";
+        } catch (SqlSyntaxException e) {
+            return e.code();
+        } catch (QueryException e) {
+            return e.code();
+        }
+    }
+
+    private static List<Boolean> nullable(String sql) {
+        try (Engine engine = new Engine()) {
+            engine.register(quotes());
+            CompiledQuery query = engine.query(sql);
+            query.onRow(r -> { });
+            List<Boolean> flags = new ArrayList<>();
+            for (int c = 0; c < query.outputSchema().size(); c++) {
+                flags.add(query.outputSchema().isNullable(c));
+            }
+            return flags;
+        }
+    }
+
+    @Test
+    void nullsAreShownAndTestedWithIsNull() {
+        assertEquals(List.of(
+                "1/30/NYSE/10.0/100/true", "2/10/NULL/11.5/NULL/false", "3/20/LSE/NULL/300/NULL",
+                "4/40/NULL/NULL/NULL/NULL", "5/50/NYSE/9.0/50/true"), n("SELECT * FROM Input1"));
+        assertEquals(List.of("2", "4"), n("SELECT ts FROM Input1 WHERE venue IS NULL"));
+        assertEquals(List.of("1", "3", "5"), n("SELECT ts FROM Input1 WHERE venue IS NOT NULL"));
+        assertEquals(List.of("3", "4"), n("SELECT ts FROM Input1 WHERE live IS NULL"));
+        assertEquals(List.of("false/true", "true/false", "false/true", "true/false", "false/true"),
+                n("SELECT venue IS NULL AS a, venue IS NOT NULL AS b FROM Input1"));
+    }
+
+    @Test
+    void aNullComparisonIsNeitherTrueNorFalse() {
+        assertEquals(List.of("1", "2"), n("SELECT ts FROM Input1 WHERE bid > 9.5"));
+        // NOT of unknown is unknown, so only the row where the comparison is false stays
+        assertEquals(List.of("5"), n("SELECT ts FROM Input1 WHERE NOT (bid > 9.5)"));
+        assertEquals(List.of("1"), n("SELECT ts FROM Input1 WHERE bid BETWEEN 9.5 AND 11"));
+        assertEquals(List.of("1", "5"), n("SELECT ts FROM Input1 WHERE venue = 'NYSE'"));
+        assertEquals(List.of("3"), n("SELECT ts FROM Input1 WHERE venue <> 'NYSE'"));
+        // comparing to NULL is never true, whichever way it is written
+        assertEquals(List.of(), n("SELECT ts FROM Input1 WHERE bid = NULL"));
+        assertEquals(List.of(), n("SELECT ts FROM Input1 WHERE bid <> NULL"));
+        assertEquals(List.of(), n("SELECT ts FROM Input1 WHERE NULL = NULL"));
+        assertEquals(List.of("NULL", "NULL", "NULL", "NULL", "NULL"), n("SELECT bid = NULL AS v FROM Input1"));
+    }
+
+    @Test
+    void threeValuedLogicInWhere() {
+        // bid > 9.5:  T T N N F      size > 100:  F N T N F      size > 60:  T N T N F
+        assertEquals(List.of("1", "2", "3"), n("SELECT ts FROM Input1 WHERE bid > 9.5 OR size > 100"));
+        assertEquals(List.of("1"), n("SELECT ts FROM Input1 WHERE bid > 9.5 AND size > 60"));
+        assertEquals(List.of("1", "5"), n("SELECT ts FROM Input1 WHERE live"));
+        assertEquals(List.of("2"), n("SELECT ts FROM Input1 WHERE NOT live"));
+        assertEquals(List.of("2", "3", "4"), n("SELECT ts FROM Input1 WHERE NOT live OR live IS NULL"));
+    }
+
+    @Test
+    void threeValuedLogicInTheSelectList() {
+        assertEquals(List.of("true", "false", "NULL", "NULL", "false"), n("SELECT live AND size > 60 AS v FROM Input1"));
+        assertEquals(List.of("true", "NULL", "true", "NULL", "true"), n("SELECT live OR size > 60 AS v FROM Input1"));
+        assertEquals(List.of("false", "true", "NULL", "NULL", "false"), n("SELECT NOT live AS v FROM Input1"));
+        // false AND unknown is false; true OR unknown is true
+        assertEquals(List.of("false", "false", "false", "false", "false"), n("SELECT FALSE AND size > 60 AS v FROM Input1"));
+        assertEquals(List.of("true", "true", "true", "true", "true"), n("SELECT TRUE OR size > 60 AS v FROM Input1"));
+    }
+
+    @Test
+    void arithmeticWithANullOperandIsNull() {
+        assertEquals(List.of("11.0", "12.5", "NULL", "NULL", "10.0"), n("SELECT bid + 1 AS v FROM Input1"));
+        assertEquals(List.of("200", "NULL", "600", "NULL", "100"), n("SELECT size * 2 AS v FROM Input1"));
+        assertEquals(List.of("-100", "NULL", "-300", "NULL", "-50"), n("SELECT -size AS v FROM Input1"));
+        assertEquals(List.of("0.0", "1.5", "NULL", "NULL", "1.0"), n("SELECT ABS(bid - 10) AS v FROM Input1"));
+        assertEquals(List.of("NULL", "NULL", "NULL", "NULL", "NULL"), n("SELECT 1 + NULL AS v FROM Input1"));
+        assertEquals(List.of("NULL", "NULL", "NULL", "NULL", "NULL"), n("SELECT size + NULL AS v FROM Input1"));
+        // a null divisor is never divided by, so there is no division-by-zero and no error
+        assertEquals(List.of("1", "NULL", "0", "NULL", "2"), n("SELECT 100 / size AS v FROM Input1"));
+    }
+
+    @Test
+    void coalesceTakesTheFirstValueThatIsNotNull() {
+        assertEquals(List.of("NYSE", "none", "LSE", "none", "NYSE"), n("SELECT COALESCE(venue, 'none') AS v FROM Input1"));
+        assertEquals(List.of("10.0", "11.5", "0.0", "0.0", "9.0"), n("SELECT COALESCE(bid, 0.0) AS v FROM Input1"));
+        assertEquals(List.of("100", "-1", "300", "-1", "50"), n("SELECT COALESCE(size, -1) AS v FROM Input1"));
+        assertEquals(List.of("NYSE", "NULL", "LSE", "NULL", "NYSE"), n("SELECT COALESCE(venue, NULL) AS v FROM Input1"));
+        assertEquals(List.of("NYSE", "n/a", "LSE", "n/a", "NYSE"),
+                n("SELECT COALESCE(venue, 'n/a') AS v FROM Input1 WHERE COALESCE(size, 0) >= 0"));
+        assertEquals(List.of("2", "4"), n("SELECT ts FROM Input1 WHERE COALESCE(venue, 'none') = 'none'"));
+    }
+
+    @Test
+    void resultColumnsAreNullableOnlyWhenTheyCanBeNull() {
+        assertEquals(List.of(true, true, false), nullable("SELECT bid + 1 AS a, size * 2 AS b, ts AS c FROM Input1"));
+        assertEquals(List.of(false, false), nullable("SELECT venue IS NULL AS a, COALESCE(bid, 0.0) AS b FROM Input1"));
+        assertEquals(List.of(true), nullable("SELECT COALESCE(venue, NULL) AS a FROM Input1"));
+        assertEquals(List.of(true, true, true, true), nullable("SELECT venue, bid, size, live FROM Input1"));
+    }
+
+    @Test
+    void aBareNullHasNoType() {
+        assertEquals("E113", codeQ("SELECT NULL AS v FROM Input1"));
+    }
+
+    // ---- durations and event time ---------------------------------------------------------------
+
+    @Test
+    void durationLiteralsAreTickCountsInTheStreamsUnit() {
+        // the stream counts milliseconds
+        assertEquals(List.of("500", "1000", "60000", "3600000", "86400000"),
+                n("SELECT 500ms AS a, 1s AS b, 1m AS c, 1h AS d, 1d AS e FROM Input1 WHERE ts = 1").stream()
+                        .flatMap(r -> java.util.Arrays.stream(r.split("/"))).toList());
+        assertEquals(List.of("10000", "30000", "5000"), n("SELECT 5s + 5s AS a, 1m - 30s AS b, 10s - 5s AS c FROM Input1 WHERE ts = 1")
+                .stream().flatMap(r -> java.util.Arrays.stream(r.split("/"))).toList());
+    }
+
+    @Test
+    void durationsCompareWithEachOther() {
+        assertEquals(5, n("SELECT ts FROM Input1 WHERE 5s < 10s").size());
+        assertEquals(List.of(), n("SELECT ts FROM Input1 WHERE 10s < 5s"));
+        assertEquals(5, n("SELECT ts FROM Input1 WHERE 5s = 5000ms").size());
+        assertEquals(5, n("SELECT ts FROM Input1 WHERE 1m >= 60s AND 1m <= 60s").size());
+        assertEquals(List.of("true", "false"), n("SELECT 1s < 2s AS a, 1s > 2s AS b FROM Input1 WHERE ts = 1")
+                .stream().flatMap(r -> java.util.Arrays.stream(r.split("/"))).toList());
+    }
+
+    @Test
+    void aPlainNumberIsNotATimestampOrADuration() {
+        assertEquals("E105", codeQ("SELECT ts + 1s FROM Input1"));
+        assertEquals("E105", codeQ("SELECT 5s + 1 FROM Input1"));
+        assertEquals("E105", codeQ("SELECT 5s * 2 FROM Input1"));
+        assertEquals("E105", codeQ("SELECT ts FROM Input1 WHERE 5s < 3"));
+    }
+
+    @Test
+    void useTimestampChoosesWhichColumnOrdersTheRows() {
+        // rows arrive in ts order. With `alt` as event time and room for the disorder (slack 25), the
+        // rows are put in alt order: 10, 20, 30, 40, 50 are rows 2, 3, 1, 4, 5.
+        StreamDef roomy = quotes().withIngest(IngestSettings.defaults().withSlack(25));
+        assertEquals(List.of("2", "3", "1", "4", "5"),
+                run(roomy, Quote.class, QUOTES, "SELECT ts FROM Input1 USE TIMESTAMP alt"));
+        assertEquals(List.of("1", "2", "3", "4", "5"),
+                run(roomy, Quote.class, QUOTES, "SELECT ts FROM Input1 USE TIMESTAMP ts"));
+        assertEquals(List.of("1", "2", "3", "4", "5"), run(roomy, Quote.class, QUOTES, "SELECT ts FROM Input1"));
+    }
+
+    @Test
+    void rowsBehindTheWatermarkOfTheChosenColumnAreDropped() {
+        // slack 0: after row 1 (alt 30) rows 2 (alt 10) and 3 (alt 20) are late, and late rows are not results
+        assertEquals(List.of("1", "4", "5"), n("SELECT ts FROM Input1 USE TIMESTAMP alt"));
+        // the same stream read by ts has no late rows at all
+        assertEquals(List.of("1", "2", "3", "4", "5"), n("SELECT ts FROM Input1 USE TIMESTAMP ts"));
+        // a row exactly at the watermark is not late; slack 20 puts the watermark at 30 - 20 = 10
+        StreamDef edge = quotes().withIngest(IngestSettings.defaults().withSlack(20));
+        assertEquals(List.of("2", "3", "1", "4", "5"),
+                run(edge, Quote.class, QUOTES, "SELECT ts FROM Input1 USE TIMESTAMP alt"));
+        StreamDef tight = quotes().withIngest(IngestSettings.defaults().withSlack(19));
+        assertEquals(List.of("3", "1", "4", "5"),
+                run(tight, Quote.class, QUOTES, "SELECT ts FROM Input1 USE TIMESTAMP alt"));
+    }
+
+    @Test
+    void theEventTimeColumnIsChecked() {
+        assertEquals("E110", codeQ("SELECT ts FROM Input1 USE TIMESTAMP venue"));
+        assertEquals("E110", codeQ("SELECT ts FROM Input1 USE TIMESTAMP bid"));
+        assertEquals("E110", codeQ("SELECT ts FROM Input1 USE TIMESTAMP size"));   // INT, but nullable
+        assertEquals("E110", codeQ("SELECT ts FROM Input1 USE TIMESTAMP nope"));
+        assertEquals("E001", codeQ("SELECT ts FROM Input1 USE TIMESTAMP Input1.alt"));
     }
 
     /** Random filters over random data, checked against a Java loop. */
