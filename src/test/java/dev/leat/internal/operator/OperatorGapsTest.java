@@ -122,4 +122,11 @@ class OperatorGapsTest {
         assertEquals("r_k", join.schema().name(2));
         assertFalse(join.schema().name(1).startsWith("r_"));
     }
+
+    @Test
+    void aggregateBuildersRejectNonPositiveBatchSizes() {
+        Schema in = Schema.builder().addLong("t").addInt("v").build();
+        assertThrows(IllegalArgumentException.class, () -> TumblingAggregate.from(in).batchSize(0));
+        assertThrows(IllegalArgumentException.class, () -> TumblingAggregate.from(in).batchSize(-3));
+    }
 }
