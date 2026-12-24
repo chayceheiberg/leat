@@ -180,6 +180,60 @@ class SimpleSelectTest {
         assertEquals(q("SELECT symbol FROM Input1"), q("SELECT x.symbol FROM Input1 x WHERE x.qty >= 0"));
     }
 
+    /** Returns the error code {@code sql} fails with over {@code Input1}, or "none" if it compiles. */
+    private static String code(String sql) {
+        try (Engine engine = new Engine()) {
+            engine.register(StreamDef.of("Input1", Trade.class, TickUnit.MILLISECONDS).withDefaultTimeColumn("ts"));
+            engine.query(sql).onRow(r -> { });
+            return "none";
+        } catch (SqlSyntaxException e) {
+            return e.code();
+        } catch (QueryException e) {
+            return e.code();
+        }
+    }
+
+    @Test
+    void anAliasedInputBehavesLikeTheUnaliasedOne() {
+        assertEquals(q("SELECT * FROM Input1"), q("SELECT * FROM Input1 AS x"));
+        assertEquals(q("SELECT symbol, qty FROM Input1"), q("SELECT symbol, qty FROM Input1 AS x"));
+        assertEquals(q("SELECT symbol, qty FROM Input1"), q("SELECT x.symbol, x.qty FROM Input1 x"));
+        assertEquals(List.of("1000.0/ACME", "2200.0/ACME", "937.5/ACME"),
+                q("SELECT x.price * x.qty, x.symbol FROM Input1 AS x WHERE x.price * x.qty > 900 AND x.buy "
+                        + "OR x.symbol = 'ACME' AND x.qty = 200"));
+        // qualified and unqualified names mix freely
+        assertEquals(List.of("ACME", "ZED", "ACME"), q("SELECT x.symbol FROM Input1 AS x WHERE qty < 150 AND x.buy AND price > 9"));
+    }
+
+    @Test
+    void anAliasReplacesTheStreamNameAsQualifier() {
+        assertEquals("none", code("SELECT x.symbol FROM Input1 AS x"));
+        assertEquals("E102", code("SELECT Input1.symbol FROM Input1 AS x"));
+        assertEquals("E102", code("SELECT symbol FROM Input1 AS x WHERE Input1.qty > 1"));
+        assertEquals("E102", code("SELECT y.symbol FROM Input1 AS x"));
+        assertEquals("E102", code("SELECT x.nope FROM Input1 AS x"));
+    }
+
+    @Test
+    void aliasesAreCaseSensitiveLikeOtherIdentifiers() {
+        assertEquals("E102", code("SELECT X.symbol FROM Input1 AS x"));
+        assertEquals("none", code("SELECT X.symbol FROM Input1 AS X"));
+        assertEquals("none", code("SELECT x.symbol, X.qty FROM Input1 AS x JOIN Input1 AS X ON x.symbol = X.symbol WITHIN 1ms"));
+        assertEquals("E101", code("SELECT symbol FROM input1"));
+    }
+
+    @Test
+    void anAliasMayShareANameWithAColumn() {
+        assertEquals(q("SELECT symbol FROM Input1"), q("SELECT symbol FROM Input1 AS symbol"));
+        assertEquals(q("SELECT symbol FROM Input1"), q("SELECT symbol.symbol FROM Input1 AS symbol"));
+        assertEquals(q("SELECT qty FROM Input1"), q("SELECT price.qty FROM Input1 AS price"));
+    }
+
+    @Test
+    void anAliasMayNotBeAReservedWord() {
+        assertEquals("E001", code("SELECT symbol FROM Input1 AS select"));
+    }
+
     /** Random filters over random data, checked against a Java loop. */
     @Test
     void randomFiltersMatchAPlainLoop() {
