@@ -87,12 +87,14 @@ writer.append(new Trade(1000, "ACME", 10.5, 5));
 writer.append(new Trade(2000, "ACME", null, 3));    // prints: ACME 0.0 true
 ```
 
-- **Which columns are nullable.** In a record: a boxed `Long`, `Integer`, `Double` or `Boolean`, or
-  a `String` marked `@Nullable` (from `dev.leat.batch`), or any other class. A `long`, `int`,
-  `double`, `boolean` or plain `String` is not. With a schema builder, pass `true`:
-  `Schema.builder().addDouble("price", true)`.
+- **Which columns are nullable.** In a record: a `String`, a boxed `Long`, `Integer`, `Double` or
+  `Boolean`, or any other class. A `long`, `int`, `double` or `boolean` is not. To make a `String` or
+  a boxed type non-nullable, mark it `@NonNull` (from `dev.leat.batch`). With a schema builder,
+  numbers and booleans take a flag, `addDouble("price", true)`, and an object column is nullable
+  unless you pass `false`: `addObject("symbol", String.class, false)`.
 - **A column that is not nullable rejects null** with an error that names the column, so a null
-  cannot reach a query by accident. An unset one is `0`, `false` or `""`.
+  cannot reach a query by accident. An unset one is `0`, `false` or `""`; an unset nullable one is
+  null.
 - **In queries,** a null is "unknown", as in SQL. `price > 10` is unknown when `price` is null, and
   `WHERE` keeps a row only if its condition is true. Test with `IS NULL` and `IS NOT NULL`, and
   fill gaps with `COALESCE`. Aggregates skip nulls, and a key that is null forms its own group. A
@@ -158,7 +160,8 @@ rows.setLong("ts", 400).setObject("symbol", "ACME").setDouble("price", 12.0).set
 ```
 
 Setters check the column type and throw `SchemaException` on a mismatch. Any column you do not
-set is `0`, `false` or `""` for that row, or null if the column is nullable. `rows.setNull("price")`
+set is null if the column is nullable (every `String` and boxed column is, unless marked
+non-nullable), and otherwise `0` or `false`. `rows.setNull("price")`
 sets a nullable column to null. `rows.watermark(t)` adds a watermark row that you, the
 source, are promising (section 6).
 

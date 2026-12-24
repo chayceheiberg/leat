@@ -31,9 +31,11 @@ class SchemaOfTest {
 
     record Boxed(Long ts, Integer n, Double d, Boolean b) {}
 
-    record Marked(long ts, @Nullable String venue, String symbol, @Nullable Trade extra, List<String> tags) {}
+    record Marked(long ts, @NonNull String symbol, String venue, @NonNull Long count, Long other, List<String> tags) {}
 
-    record MarkedPrimitive(@Nullable long ts) {}
+    record MarkedOther(@NonNull Trade trade) {}
+
+    record NonNullBoxed(@NonNull Long a, @NonNull Integer b, @NonNull Double c, @NonNull Boolean d) {}
 
     record BoxedSmall(Short s) {}
 
@@ -114,21 +116,24 @@ class SchemaOfTest {
     }
 
     @Test
-    void primitivesAndPlainStringsAreNotNullable() {
+    void primitivesAreNotNullableButStringsAre() {
         Schema s = Schema.of(Trade.class);
-        for (int i = 0; i < s.size(); i++) {
-            assertEquals(false, s.isNullable(i), s.name(i));
-        }
+        assertEquals(false, s.isNullable(0), "long");
+        assertEquals(true, s.isNullable(1), "String");
+        assertEquals(false, s.isNullable(2), "double");
+        assertEquals(false, s.isNullable(3), "int");
     }
 
     @Test
-    void theNullableAnnotationMakesAStringNullableAndOtherObjectsAlwaysAre() {
+    void theNonNullAnnotationTurnsOffNullabilityForStringsAndBoxedTypes() {
         Schema s = Schema.of(Marked.class);
-        assertEquals(false, s.isNullable(0));
-        assertEquals(true, s.isNullable(1), "@Nullable String");
-        assertEquals(false, s.isNullable(2), "plain String");
-        assertEquals(true, s.isNullable(3), "@Nullable record");
-        assertEquals(true, s.isNullable(4), "a list has no default, so it is always nullable");
+        assertEquals(false, s.isNullable(0), "long");
+        assertEquals(false, s.isNullable(1), "@NonNull String");
+        assertEquals(true, s.isNullable(2), "plain String");
+        assertEquals(false, s.isNullable(3), "@NonNull Long");
+        assertEquals(ColumnType.LONG, s.type(3));
+        assertEquals(true, s.isNullable(4), "plain Long");
+        assertEquals(true, s.isNullable(5), "a list has no default, so it is always nullable");
     }
 
     @Test
@@ -142,8 +147,14 @@ class SchemaOfTest {
     }
 
     @Test
-    void aPrimitiveComponentCannotBeMarkedNullable() {
-        SchemaException e = assertThrows(SchemaException.class, () -> Schema.of(MarkedPrimitive.class));
-        assertEquals(true, e.getMessage().contains("Long"), e.getMessage());
+    void everyBoxedTypeCanBeMarkedNonNull() {
+        Schema s = Schema.of(NonNullBoxed.class);
+        assertEquals(Schema.builder().addLong("a").addInt("b").addDouble("c").addBoolean("d").build(), s);
+    }
+
+    @Test
+    void aClassWithNoDefaultValueCannotBeMarkedNonNull() {
+        SchemaException e = assertThrows(SchemaException.class, () -> Schema.of(MarkedOther.class));
+        assertEquals(true, e.getMessage().contains("'trade'") && e.getMessage().contains("@NonNull"), e.getMessage());
     }
 }

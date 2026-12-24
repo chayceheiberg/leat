@@ -22,16 +22,19 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * Marks a {@code String} component of a record as nullable, for {@link Schema#of(Class)}:
+ * Marks a record component as never null, for {@link Schema#of(Class)}:
  *
  * <pre>{@code
- * record Trade(long ts, @Nullable String venue, Double price) {}
+ * record Trade(long ts, @NonNull String symbol, Double price) {}
  * }</pre>
  *
- * <p>Boxed numbers and booleans ({@code Double}, {@code Long}, ...) are nullable without it, and
- * primitives never are. A {@code String} component without this annotation is not nullable.
+ * <p>A {@code String} or a boxed {@code Long}, {@code Integer}, {@code Double} or {@code Boolean}
+ * component is nullable unless it carries this annotation. A column that is not nullable rejects a
+ * null with an error naming the column, and an unset one is {@code 0}, {@code false} or the empty
+ * string. Primitives are never null, so the annotation changes nothing for them. Any other class is
+ * always nullable, because there is no default value to fill in, and marking one is an error.
  */
 @Documented
 @Retention(RetentionPolicy.RUNTIME)
 @Target({ElementType.RECORD_COMPONENT, ElementType.FIELD, ElementType.METHOD, ElementType.PARAMETER})
-public @interface Nullable {}
+public @interface NonNull {}

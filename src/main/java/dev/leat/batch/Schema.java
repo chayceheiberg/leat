@@ -65,15 +65,15 @@ public final class Schema {
      *
      * <p>{@code long}, {@code int}, {@code double} and {@code boolean} components become columns of
      * those types, which cannot hold nulls. The boxed types {@code Long}, {@code Integer},
-     * {@code Double} and {@code Boolean} become nullable columns of the same types. A {@code String}
-     * becomes an {@code OBJECT} column that is not nullable unless the component is marked
-     * {@link Nullable}. Any other reference type becomes a nullable {@code OBJECT} column of that
-     * class. {@code short}, {@code byte}, {@code char}, {@code float} and their boxed forms have no
-     * column type; widen them in the record instead.
+     * {@code Double} and {@code Boolean} become nullable columns of the same types, and a
+     * {@code String} becomes a nullable {@code OBJECT} column. Mark a boxed type or a {@code String}
+     * {@link NonNull} to make its column not nullable. Any other reference type becomes a nullable
+     * {@code OBJECT} column of that class. {@code short}, {@code byte}, {@code char}, {@code float}
+     * and their boxed forms have no column type; widen them in the record instead.
      *
      * @throws IllegalArgumentException if {@code type} is null or not a record
      * @throws SchemaException if the record has no components, one has an unsupported type, or a
-     *     primitive component is marked {@link Nullable}
+     *     component of some other class is marked {@link NonNull}
      */
     public static Schema of(Class<? extends Record> type) {
         if (type == null || !type.isRecord()) {
@@ -86,11 +86,7 @@ public final class Schema {
         Builder b = builder();
         for (RecordComponent c : components) {
             Class<?> t = c.getType();
-            boolean marked = c.isAnnotationPresent(Nullable.class);
-            if (t.isPrimitive() && marked) {
-                throw new SchemaException(unsupported(type, c, "is primitive, so it cannot be @Nullable; use "
-                        + boxedName(t)));
-            }
+            boolean nonNull = c.isAnnotationPresent(NonNull.class);
             if (t == long.class) {
                 b.addLong(c.getName());
             } else if (t == int.class) {
@@ -102,17 +98,21 @@ public final class Schema {
             } else if (t.isPrimitive()) {
                 throw new SchemaException(unsupported(type, c, "has no column type; use long, int or double"));
             } else if (t == Long.class) {
-                b.addLong(c.getName(), true);
+                b.addLong(c.getName(), !nonNull);
             } else if (t == Integer.class) {
-                b.addInt(c.getName(), true);
+                b.addInt(c.getName(), !nonNull);
             } else if (t == Double.class) {
-                b.addDouble(c.getName(), true);
+                b.addDouble(c.getName(), !nonNull);
             } else if (t == Boolean.class) {
-                b.addBoolean(c.getName(), true);
+                b.addBoolean(c.getName(), !nonNull);
             } else if (BOXED.contains(t)) {
                 throw new SchemaException(unsupported(type, c, "has no column type; use Long, Integer or Double"));
+            } else if (t == String.class) {
+                b.addObject(c.getName(), t, !nonNull);
+            } else if (nonNull) {
+                throw new SchemaException(unsupported(type, c, "has no default value, so it cannot be @NonNull"));
             } else {
-                b.addObject(c.getName(), t, marked);
+                b.addObject(c.getName(), t, true);
             }
         }
         return b.build();
@@ -121,12 +121,6 @@ public final class Schema {
     private static final java.util.Set<Class<?>> BOXED = java.util.Set.of(Short.class, Byte.class, Character.class,
             Float.class);
 
-    private static String boxedName(Class<?> primitive) {
-        return primitive == long.class ? "Long"
-                : primitive == int.class ? "Integer"
-                : primitive == double.class ? "Double"
-                : primitive == boolean.class ? "Boolean" : primitive.getSimpleName();
-    }
 
     private static String unsupported(Class<?> type, RecordComponent c, String why) {
         return "component '" + c.getName() + "' of " + type.getName() + " (" + c.getType().getSimpleName() + ") " + why;
@@ -249,13 +243,9 @@ public final class Schema {
             return add(name, ColumnType.BOOLEAN, boolean.class, nullable);
         }
 
-        /**
-         * Adds a reference-typed field that cannot be null if it is a {@code String}. Any other class
-         * is always nullable, because queries do not compute with it and an unset value has no
-         * default.
-         */
+        /** Adds a nullable reference-typed field. Use the three-argument form for a String that cannot be null. */
         public Builder addObject(String name, Class<?> type) {
-            return addObject(name, type, false);
+            return addObject(name, type, true);
         }
 
         /**

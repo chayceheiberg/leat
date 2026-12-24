@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import dev.leat.batch.Nullable;
+import dev.leat.batch.NonNull;
 import dev.leat.batch.Schema;
 import dev.leat.ingest.RecordWriter;
 import java.util.ArrayList;
@@ -30,9 +30,11 @@ import org.junit.jupiter.api.Test;
 /** Nulls in queries: three-valued logic, propagation, COALESCE, aggregates, grouping and joins. */
 class NullQueryTest {
 
-    record S(long ts, String sym, Double px, Integer qty, Boolean flag, @Nullable String venue) {}
+    record S(long ts, @NonNull String sym, Double px, Integer qty, Boolean flag, String venue) {}
 
-    record L(long ts, Integer k, String v, @Nullable String note) {}
+    record L(long ts, Integer k, String v, String note) {}
+
+    record P(long ts, String name) {}
 
     record R(long ts, Integer k, String w, Double amt) {}
 
@@ -93,6 +95,28 @@ class NullQueryTest {
         } catch (QueryException e) {
             return e.code();
         }
+    }
+
+    @Test
+    void stringsAreNullableUnlessMarkedNonNull() {
+        List<String> rows = new ArrayList<>();
+        try (Engine engine = new Engine()) {
+            engine.register(StreamDef.of("p", P.class, TickUnit.MILLISECONDS).withDefaultTimeColumn("ts"));
+            CompiledQuery isA = engine.query("SELECT ts FROM p WHERE name = 'a'");
+            CompiledQuery isNull = engine.query("SELECT ts FROM p WHERE name IS NULL");
+            CompiledQuery agg = engine.query("SELECT name, COUNT(*) AS n, MAX(name) AS m FROM p GROUP BY name, TUMBLE(10ms)");
+            CompiledQuery all = engine.query("SELECT name FROM p").onRow(r -> { });
+            assertTrue(all.outputSchema().isNullable(0));
+            assertFalse(isA.outputSchema().isNullable(0));
+            isA.onRow(r -> rows.add("a" + r.getLong("ts")));
+            isNull.onRow(r -> rows.add("null" + r.getLong("ts")));
+            agg.onRow(r -> rows.add("g " + r.getString("name") + "/" + r.getLong("n") + "/" + r.getString("m")));
+            RecordWriter<P> w = engine.writer("p", P.class);
+            w.append(new P(1, "a"));
+            w.append(new P(2, null));
+            w.append(new P(3, "b"));
+        }
+        assertEquals(List.of("a1", "null2", "g a/1/a", "g null/1/null", "g b/1/b"), rows);
     }
 
     // ---- reading nulls through ----

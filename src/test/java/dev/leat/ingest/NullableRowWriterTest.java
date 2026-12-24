@@ -30,7 +30,7 @@ class NullableRowWriterTest {
 
     private static final Schema SCHEMA = Schema.builder()
             .addLong("ts").addDouble("price", true).addObject("venue", String.class, true)
-            .addObject("name", String.class).addInt("qty").build();
+            .addObject("name", String.class, false).addInt("qty").build();
 
     /** Writes rows into a recycling pool and returns each data row as text, with NULL for nulls. */
     private static List<String> collect(Ingest in, List<String> out) {

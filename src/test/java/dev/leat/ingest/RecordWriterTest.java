@@ -32,7 +32,9 @@ class RecordWriterTest {
 
     private record Other(long ts, String symbol) {}
 
-    private record Maybe(long ts, @dev.leat.batch.Nullable String venue, Double price, Integer qty, Boolean buy) {}
+    private record Maybe(long ts, String venue, Double price, Integer qty, Boolean buy) {}
+
+    private record Strict(long ts, @dev.leat.batch.NonNull String symbol) {}
 
     private static final class Sink {
         final List<String> rows = new ArrayList<>();
@@ -71,15 +73,33 @@ class RecordWriterTest {
 
     @Test
     void aNullInAColumnThatIsNotNullableIsRejectedWithTheColumnName() {
-        Sink sink = new Sink();
-        RecordWriter<Tick> w = RecordWriter.of(sink.ingest.rows(), Tick.class);
-        SchemaException e = assertThrows(SchemaException.class, () -> w.append(new Tick(1, null, 1, 1, false)));
+        Ingest in = new Ingest(Schema.of(Strict.class), "ts", IngestSettings.defaults());
+        List<String> got = new ArrayList<>();
+        in.connect(batch -> {
+            for (int r = 0; r < batch.count(); r++) {
+                if (batch.kind(r) != EventKind.WATERMARK) {
+                    got.add(batch.longColumn(0).values()[r] + "/" + batch.objectColumn(1).values()[r]);
+                }
+            }
+            batch.release();
+        });
+        RecordWriter<Strict> w = RecordWriter.of(in.rows(), Strict.class);
+        SchemaException e = assertThrows(SchemaException.class, () -> w.append(new Strict(1, null)));
         assertEquals(true, e.getMessage().contains("'symbol'") && e.getMessage().contains("not nullable"),
                 e.getMessage());
         // The failed record leaves nothing behind: the next one is written whole.
-        w.append(new Tick(2, "A", 2, 2, true));
+        w.append(new Strict(2, "A"));
+        in.close();
+        assertEquals(List.of("2/A"), got);
+    }
+
+    @Test
+    void aNullStringIsWrittenAsNullByDefault() {
+        Sink sink = new Sink();
+        RecordWriter<Tick> w = RecordWriter.of(sink.ingest.rows(), Tick.class);
+        w.append(new Tick(1, null, 1, 1, false));
         sink.ingest.close();
-        assertEquals(List.of("2/A/2.0/2/true"), data(sink));
+        assertEquals(List.of("1/null/1.0/1/false"), data(sink));
     }
 
     @Test

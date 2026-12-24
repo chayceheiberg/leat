@@ -16,19 +16,21 @@ Status: **implemented.** This page is the design behind the rules in
 
 ## 2. Declaring a nullable column
 
-- **Records.** A boxed `Long`, `Integer`, `Double` or `Boolean` component is a nullable column of the
-  matching type. A `String` is not nullable unless the component is marked `@Nullable`
-  (`dev.leat.batch.Nullable`, kept at runtime so it can be read by reflection). Any other reference
-  type is always nullable, because queries do not compute with it and it has no default value.
-  `long`, `int`, `double` and `boolean` are never nullable, and `@Nullable` on one is an error.
-- **Schema builder.** `addLong(name, true)` and the same for `addInt`, `addDouble`, `addBoolean` and
-  `addObject`. Only a `String` object column can be non-nullable.
+- **Records.** A `String` component is a nullable column, and so is a boxed `Long`, `Integer`,
+  `Double` or `Boolean` (of the matching type). Mark one `@NonNull` (`dev.leat.batch.NonNull`, kept
+  at runtime so it can be read by reflection) to make it non-nullable. Any other reference type is
+  always nullable, because queries do not compute with it and it has no default value, and
+  `@NonNull` on one is an error. `long`, `int`, `double` and `boolean` are never nullable.
+- **Schema builder.** `addLong(name, true)` and the same for `addInt`, `addDouble` and
+  `addBoolean`. `addObject(name, type)` is nullable, and `addObject(name, String.class, false)` is
+  not. Only a `String` object column can be non-nullable.
 - **Event time.** The event-time column cannot be nullable (`Ingest` throws `SchemaException`, and a
   query reports `E110`), because every row needs a time.
 
-Java gives no way to mark a `String` nullable by its type, which is why an annotation is needed for
-strings and boxed types are enough for numbers. `Optional<T>` components were rejected: Java advises
-against it for fields, and a boxed type is something users already read as "maybe missing".
+Strings are nullable by default because a missing string is the commonest gap in real data, and
+because a reference in Java can be null anyway. Java cannot mark a `String` non-nullable by its
+type, so opting out takes an annotation, while boxed types are already read as "maybe missing".
+`Optional<T>` components were rejected: Java advises against it for fields.
 
 ## 3. Storage
 
@@ -77,7 +79,7 @@ A window with no events is never emitted, so an aggregate over a non-nullable co
 - **`RowWriter`.** `setNull(column)` on a nullable column; on any other column it throws
   `SchemaException`. An unset nullable column is null, and any other starts from `0`, `false` or `""`.
   A setter on a nullable column makes it non-null again.
-- **`RecordWriter`.** A `null` in a boxed or `@Nullable` component writes a null. A `null` in a
+- **`RecordWriter`.** A `null` in a boxed or `String` component writes a null. A `null` in a
   component that is not nullable throws `SchemaException` naming the column, and the partly written
   row is overwritten by the next record.
 - **Raw batches.** The advanced API reads `Column.isNull(row)` and `Column.nulls()`. A raw batch
@@ -85,9 +87,10 @@ A window with no events is never emitted, so an aggregate over a non-nullable co
 
 ## 7. What changed for existing code
 
-- A `String` that is not nullable now defaults to `""`, not `null`, and rejects `null`. Before, a
-  null string passed through `SELECT` and `GROUP BY`, then failed with a bare `NullPointerException`
-  in a comparison or in `MIN`/`MAX`.
+- A `String` column is now nullable by default, so a null string is a real null: it passes through
+  `SELECT`, forms its own `GROUP BY` group, and compares as unknown. Before, it passed through those
+  two and then failed with a bare `NullPointerException` in a comparison or in `MIN`/`MAX`.
+  An unset string is `null`, not `""`, unless it is marked `@NonNull`.
 - `Schema.of` accepts boxed `Long`, `Integer`, `Double` and `Boolean` (nullable columns) where it
   used to reject them. `short`, `byte`, `char`, `float` and their boxed forms are still rejected.
 - `NULL` and `IS` are reserved words, and `E113` is a new error code.

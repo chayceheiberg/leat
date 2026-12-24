@@ -238,7 +238,7 @@ public final class Select extends Operator {
         /** Adds an object column of type {@code type}, computed from each row. */
         public Builder objectExpr(String name, Class<?> type, ObjectFn fn) {
             int dst = projections.size();
-            output.addObject(name, type);
+            output.addObject(name, type, false);
             projections.add((in, out) -> {
                 Object[] values = out.objectColumn(dst).values();
                 forEachLiveDataRow(in, row -> values[row] = fn.apply(in, row));
