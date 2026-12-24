@@ -46,9 +46,20 @@ final class QueryTestSupport {
      * {@code /}, with {@code NULL} for a null. Errors from the query or from running it propagate.
      */
     static <R extends Record> List<String> run(Class<R> type, List<R> data, String sql) {
+        return run(STREAM, type, data, sql);
+    }
+
+    /** Like {@link #run(Class, List, String)}, with the stream registered under {@code stream}. */
+    static <R extends Record> List<String> run(String stream, Class<R> type, List<R> data, String sql) {
+        return run(StreamDef.of(stream, type, TickUnit.MILLISECONDS).withDefaultTimeColumn("ts"), type, data, sql);
+    }
+
+    /** Like {@link #run(Class, List, String)}, with the stream exactly as {@code def} registers it. */
+    static <R extends Record> List<String> run(StreamDef def, Class<R> type, List<R> data, String sql) {
+        String stream = def.name();
         List<String> rows = new ArrayList<>();
         try (Engine engine = new Engine()) {
-            engine.register(StreamDef.of(STREAM, type, TickUnit.MILLISECONDS).withDefaultTimeColumn("ts"));
+            engine.register(def);
             CompiledQuery q = engine.query(sql);
             List<SqlType> types = q.outputTypes();
             q.onRow(row -> {
@@ -58,7 +69,7 @@ final class QueryTestSupport {
                 }
                 rows.add(sb.toString());
             });
-            RecordWriter<R> w = engine.writer(STREAM, type);
+            RecordWriter<R> w = engine.writer(stream, type);
             data.forEach(w::append);
         }
         return rows;
