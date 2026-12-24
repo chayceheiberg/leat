@@ -296,3 +296,11 @@ The code table is in section 8 of [language.md](language.md).
 - No outer joins, `HAVING`, `ORDER BY`, `DISTINCT`, subqueries, or `CASE`. Section 9 of
   [language.md](language.md) has the full list.
 - The API is not yet stable.
+
+### Which parts are the API
+
+Most programs use `Engine`, `StreamDef`, `Row` and `Schema`, with `IngestSettings` and `LatePolicy`
+for late data. Those are the supported API. Raw batches (`Batch`, `Receiver`, `Engine.push`) are
+public for advanced use but may change before 1.0. Everything under `dev.leat.internal` is not
+exported from the Java module and is not part of the API. Code on the classpath can still reach it,
+so do not rely on it.
