@@ -19,9 +19,6 @@ Events are described with a record, queries are plain SQL such as "average tempe
 every 10 seconds", and each result is handed to a callback once it is final. It is one jar with no
 dependencies and no server to run.
 
-> **Status:** early development. Everything described here works and is tested, but the API may
-> still change and Leat is not on Maven Central yet. See [Getting started](#getting-started).
-
 ## A first query
 
 This is a complete program. It reads temperature readings and prints the average and peak per
