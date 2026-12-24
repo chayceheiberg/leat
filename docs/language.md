@@ -264,7 +264,7 @@ The type names are descriptive only. There is no `CAST` or type syntax in v0, so
 `INTERVAL` values come from duration literals such as `10s`.
 
 **There are no nulls in v0.** Every column always has a value, and there is no `NULL` literal,
-`IS NULL`, or `COALESCE`.
+`IS NULL`, or `COALESCE`. The plan for adding them is in [nulls.md](nulls.md).
 
 ### 5.2 Conversions
 

@@ -159,7 +159,7 @@ Then copy the program above into your project and run it.
 
 - Outer joins, joins of more than two streams, and subqueries.
 - `HAVING`, `ORDER BY`, `DISTINCT` and `CASE`.
-- Null values. Columns always have a value.
+- Null values. Columns always have a value. See [the plan](docs/nulls.md).
 - Running totals without a window. Aggregates need `TUMBLE`, `HOP` or `SESSION`.
 - A stable API. Expect changes until the first release.
 
