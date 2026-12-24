@@ -15,8 +15,8 @@
 </p>
 
 Leat runs SQL queries over events as they arrive: sensor readings, trades, clicks, log lines.
-Describe your events with a record, write a query such as "average temperature per sensor every
-10 seconds", and Leat calls your code with each result once it is final. It is one jar with no
+Events are described with a record, queries are plain SQL such as "average temperature per sensor
+every 10 seconds", and each result is handed to a callback once it is final. It is one jar with no
 dependencies and no server to run.
 
 > **Status:** early development. Everything described here works and is tested, but the API may
