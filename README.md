@@ -5,7 +5,7 @@
 <h1 align="center">Leat</h1>
 
 <p align="center">
-  <b>Ask questions of events as they happen, in SQL, inside your Java program.</b>
+  <b>SQL over streams of timestamped events.</b>
 </p>
 
 <p align="center">
@@ -14,15 +14,13 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-green" alt="Apache 2.0"></a>
 </p>
 
-Leat is a library for working with streams of timestamped events: sensor readings, trades, clicks,
-log lines. You describe your events with a Java record, write a SQL query such as "average
-temperature per sensor every 10 seconds", and Leat calls you back with each answer as it becomes
-final. There is no server to run and no framework to adopt. It is a single jar with no
-dependencies.
+Leat runs SQL queries over events as they arrive: sensor readings, trades, clicks, log lines.
+Events are described with a record, queries are plain SQL such as "average temperature per sensor
+every 10 seconds", and each result is handed to a callback once it is final. It is one jar with no
+dependencies and no server to run.
 
 > **Status:** early development. Everything described here works and is tested, but the API may
-> still change and Leat is not published to Maven Central yet. See [Getting started](#getting-started)
-> for how to use it today.
+> still change and Leat is not on Maven Central yet. See [Getting started](#getting-started).
 
 ## A first query
 
@@ -105,32 +103,22 @@ Mistakes are reported with a code, a line and a column:
 E103 at line 1, column 39: GROUP BY needs a window (TUMBLE, HOP or SESSION); an aggregate over an unbounded stream is not allowed
 ```
 
-## Ideas worth knowing
+## How it behaves
 
-You do not need these to start, but they explain why Leat behaves the way it does.
+- **Event time.** Queries use the timestamp each event carries, not the wall clock, so the same
+  events give the same answers now or replayed from last year's file.
+- **Answers appear when they are final.** A window is emitted once, when a *watermark* says no
+  earlier event can still arrive. Events may arrive out of order within a `slack` you set; later
+  ones are *late* and are dropped, raise an error, or go to a side output.
+- **Nulls work as in SQL.** Declare a column nullable (`Double` rather than `double`) and use
+  `IS NULL` and `COALESCE`.
+- **Built for volume.** Events travel in batches of typed arrays, one per column, not one object each.
 
-- **It runs on event time.** Every event carries its own timestamp, and queries use that, not the
-  wall clock. Run the same events through twice, now or from last year's file, and you get the same
-  answers.
-- **Answers appear when they are final.** A window is emitted once, when Leat knows no earlier event
-  can still arrive. That knowledge is a *watermark*. Leat makes watermarks for you, and you can add
-  your own if your source knows better.
-- **Out-of-order events are fine, within a limit.** Set a `slack`, the number of ticks an event may
-  arrive behind the newest one, and Leat puts events back in order. An event later than that is
-  *late*. You choose whether it is dropped, raises an error, or goes to a side output you can
-  read.
-- **Missing values are allowed where you say so.** Declare a column nullable (a `Double` instead of
-  a `double` in your record) and a row can leave it empty. Queries treat a null as SQL does:
-  unknown, tested with `IS NULL` and filled with `COALESCE`.
-- **It is built for volume.** Behind the row API, events travel in batches of typed arrays, one
-  array per column, rather than as one object each. A slow live feed can leave a half-full batch
-  waiting, so call `engine.maxDelay(Duration.ofMillis(50))` to have it sent after a short wait.
+[docs/guide.md](docs/guide.md) explains each of these, with code.
 
 ## Getting started
 
-You need **JDK 21 or newer**.
-
-Leat is not on Maven Central yet, so for now build the jar yourself:
+You need **JDK 21 or newer**. Leat is not on Maven Central yet, so for now build the jar yourself:
 
 ```
 git clone https://github.com/chayceheiberg/leat.git
@@ -138,7 +126,7 @@ cd leat
 ./gradlew jar        # on Windows: gradlew.bat jar
 ```
 
-The jar is `build/libs/leat-0.1.0-SNAPSHOT.jar`. It has no dependencies, so adding it to your
+The jar is `build/libs/leat-0.1.0-SNAPSHOT.jar` and has no dependencies, so adding it to your
 classpath is all you need. In a Gradle project, for example:
 
 ```kotlin
@@ -151,48 +139,21 @@ Then copy the program above into your project and run it.
 
 ## Learn more
 
-- **[User guide](docs/guide.md)**: describing streams, reading results, pushing events, joins, late
-  data, errors, and what the limits are today.
-- **[Query language](docs/language.md)**: every clause, type and error code, plus the design
-  questions still open.
+- **[User guide](docs/guide.md)**: streams, results, pushing events, joins, late data, errors,
+  which classes are the supported API, and current limits.
+- **[Query language](docs/language.md)**: every clause, type and error code.
 - **[QuickstartTest](src/test/java/dev/leat/QuickstartTest.java)**: the examples in these pages,
   run as tests so they cannot drift out of date.
+- **[Contributing](CONTRIBUTING.md)**: building, tests, and the one rule about Trill.
 
-## What it does not do yet
+Not supported yet: outer joins, joins of more than two streams, subqueries, `HAVING`, `ORDER BY`,
+`DISTINCT`, `CASE`, and aggregates without a window.
 
-- Outer joins, joins of more than two streams, and subqueries.
-- `HAVING`, `ORDER BY`, `DISTINCT` and `CASE`.
-- Running totals without a window. Aggregates need `TUMBLE`, `HOP` or `SESSION`.
-- A stable API. Expect changes until the first release.
-
-## Which parts are the API
-
-Most programs use `Engine`, `StreamDef`, `Row` and `Schema`, with `IngestSettings` and `LatePolicy`
-for late data. Those are the supported API. Raw batches (`Batch`, `Receiver`, `Engine.push`) are
-public for advanced use but may change before 1.0. Everything under `dev.leat.internal` is not
-exported from the Java module and is not part of the API. Code on the classpath can still reach it,
-so do not rely on it.
-
-## Contributing and building
-
-```
-./gradlew build      # compiles with all warnings as errors, then runs the tests
-```
-
-Issues and pull requests are welcome. Changes should come with tests.
-
-Maintainers: see [docs/releasing.md](docs/releasing.md) for how releases to Maven Central work.
-
-Leat is an original implementation. It builds on the concepts in the
-[Trill paper](https://www.vldb.org/pvldb/vol8/p401-chandramouli.pdf) (temporal events, columnar
-batches, watermarks) but contains no Trill code and is not affiliated with Microsoft or the Trill
-authors. Please do not copy code from Trill into contributions.
-
-## About the name
+## About
 
 A *leat* is a channel that carries water to where it does work, as to a mill wheel. Leat does the
-same for streams of events.
+same for streams of events. It is an original implementation of ideas from the
+[Trill paper](https://www.vldb.org/pvldb/vol8/p401-chandramouli.pdf), with no Trill code, and is
+not affiliated with Microsoft or the Trill authors.
 
-## License
-
-Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Licensed under the Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
