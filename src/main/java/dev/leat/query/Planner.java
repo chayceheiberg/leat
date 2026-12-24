@@ -193,7 +193,8 @@ final class Planner {
                 case DOUBLE -> select.doubleExpr(name, node::evalDouble, node::isNull);
                 case BOOLEAN -> select.booleanExpr(name, node::evalBool, node::isNull);
                 case STRING -> select.objectExpr(name, String.class, node::evalObj, node::isNull);
-                case OBJECT, NULL -> throw new IllegalStateException("cannot compute a column of type " + node.type());
+                case OBJECT -> select.objectExpr(name, Object.class, node::evalObj, node::isNull);
+                case NULL -> throw new IllegalStateException("cannot compute a column of type " + node.type());
             }
             return;
         }
