@@ -16,6 +16,7 @@
 
 plugins {
     `java-library`
+    jacoco
     id("com.vanniktech.maven.publish") version "0.37.0"
 }
 
@@ -56,7 +57,36 @@ tasks.withType<Javadoc>().configureEach {
 
 tasks.test {
     useJUnitPlatform()
+    finalizedBy(tasks.jacocoTestReport)
 }
+
+// Coverage report: build/reports/jacoco/test/html/index.html, and an XML copy for tools.
+tasks.jacocoTestReport {
+    dependsOn(tasks.test)
+    reports {
+        xml.required = true
+        html.required = true
+    }
+}
+
+// A floor, not a target: set just under the measured level so coverage cannot quietly slip.
+tasks.jacocoTestCoverageVerification {
+    dependsOn(tasks.test)
+    violationRules {
+        rule {
+            limit {
+                counter = "LINE"
+                minimum = "0.97".toBigDecimal()
+            }
+            limit {
+                counter = "BRANCH"
+                minimum = "0.92".toBigDecimal()
+            }
+        }
+    }
+}
+
+tasks.check { dependsOn(tasks.jacocoTestCoverageVerification) }
 
 // The release publishes a javadoc jar, so a documentation error should fail the ordinary build
 // and not the release.
