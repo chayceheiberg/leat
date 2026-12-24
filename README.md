@@ -5,7 +5,7 @@
 <h1 align="center">Leat</h1>
 
 <p align="center">
-  <b>Ask questions of events as they happen, in SQL, inside your Java program.</b>
+  <b>SQL over streams of timestamped events.</b>
 </p>
 
 <p align="center">
@@ -14,11 +14,10 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-green" alt="Apache 2.0"></a>
 </p>
 
-Leat is a library for working with streams of timestamped events: sensor readings, trades, clicks,
-log lines. You describe your events with a Java record, write a SQL query such as "average
-temperature per sensor every 10 seconds", and Leat calls you back with each answer as it becomes
-final. There is no server to run and no framework to adopt. It is a single jar with no
-dependencies.
+Leat runs SQL queries over events as they arrive: sensor readings, trades, clicks, log lines.
+Describe your events with a record, write a query such as "average temperature per sensor every
+10 seconds", and Leat calls your code with each result once it is final. It is one jar with no
+dependencies and no server to run.
 
 > **Status:** early development. Everything described here works and is tested, but the API may
 > still change and Leat is not on Maven Central yet. See [Getting started](#getting-started).
