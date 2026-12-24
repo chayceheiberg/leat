@@ -99,6 +99,42 @@ public final class RecordWriter<T extends Record> {
             return (rows, record) -> rows.setDouble(column, (double) h.invokeExact(record));
         } else if (t == boolean.class) {
             return (rows, record) -> rows.setBoolean(column, (boolean) h.invokeExact(record));
+        } else if (t == Long.class) {
+            return (rows, record) -> {
+                Long v = (Long) h.invoke(record);
+                if (v == null) {
+                    rows.setNull(column);
+                } else {
+                    rows.setLong(column, v);
+                }
+            };
+        } else if (t == Integer.class) {
+            return (rows, record) -> {
+                Integer v = (Integer) h.invoke(record);
+                if (v == null) {
+                    rows.setNull(column);
+                } else {
+                    rows.setInt(column, v);
+                }
+            };
+        } else if (t == Double.class) {
+            return (rows, record) -> {
+                Double v = (Double) h.invoke(record);
+                if (v == null) {
+                    rows.setNull(column);
+                } else {
+                    rows.setDouble(column, v);
+                }
+            };
+        } else if (t == Boolean.class) {
+            return (rows, record) -> {
+                Boolean v = (Boolean) h.invoke(record);
+                if (v == null) {
+                    rows.setNull(column);
+                } else {
+                    rows.setBoolean(column, v);
+                }
+            };
         }
         return (rows, record) -> rows.setObject(column, h.invoke(record));
     }

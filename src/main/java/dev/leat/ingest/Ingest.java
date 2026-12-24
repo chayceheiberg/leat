@@ -107,7 +107,7 @@ public final class Ingest extends Operator implements AutoCloseable {
      * @param timeColumnName the name of the column holding event time, a {@code LONG} or {@code INT}
      * @param settings slack, late policy and batch size
      * @throws IllegalArgumentException if the schema is null
-     * @throws SchemaException if the column is missing or not a long or int
+     * @throws SchemaException if the column is missing, not a long or int, or nullable
      */
     public Ingest(Schema schema, String timeColumnName, IngestSettings settings) {
         if (schema == null) {
@@ -117,6 +117,9 @@ public final class Ingest extends Operator implements AutoCloseable {
         ColumnType type = schema.type(index);
         if (type != ColumnType.LONG && type != ColumnType.INT) {
             throw new SchemaException("time column '" + timeColumnName + "' must be LONG or INT, not " + type);
+        }
+        if (schema.isNullable(index)) {
+            throw new SchemaException("time column '" + timeColumnName + "' must not be nullable: every row needs a time");
         }
         this.schema = schema;
         this.timeColumn = index;

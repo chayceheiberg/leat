@@ -67,7 +67,7 @@ public final class Batch {
         this.filtered = new BitVector(capacity);
         this.columns = new Column[schema.size()];
         for (int i = 0; i < columns.length; i++) {
-            columns[i] = newColumn(schema.type(i), capacity);
+            columns[i] = newColumn(schema.type(i), capacity, schema.isNullable(i));
         }
     }
 
@@ -107,13 +107,13 @@ public final class Batch {
         pool.recycle(this);
     }
 
-    private static Column newColumn(ColumnType type, int capacity) {
+    private static Column newColumn(ColumnType type, int capacity, boolean nullable) {
         return switch (type) {
-            case LONG -> new LongColumn(capacity);
-            case INT -> new IntColumn(capacity);
-            case DOUBLE -> new DoubleColumn(capacity);
-            case BOOLEAN -> new BooleanColumn(capacity);
-            case OBJECT -> new ObjectColumn(capacity);
+            case LONG -> new LongColumn(capacity, nullable);
+            case INT -> new IntColumn(capacity, nullable);
+            case DOUBLE -> new DoubleColumn(capacity, nullable);
+            case BOOLEAN -> new BooleanColumn(capacity, nullable);
+            case OBJECT -> new ObjectColumn(capacity, nullable);
         };
     }
 
@@ -248,7 +248,7 @@ public final class Batch {
 
     /**
      * Copies the payload values of row {@code srcRow} of this batch into row {@code dstRow} of
-     * {@code dst}. Time columns, kinds and filtered bits are not touched, and {@code dst}'s row
+     * {@code dst}, including which of them are null. Time columns, kinds and filtered bits are not touched, and {@code dst}'s row
      * count does not change, so this also serves to move rows in and out of a slot store.
      *
      * @throws SchemaException if the schemas differ
@@ -264,6 +264,9 @@ public final class Batch {
                 case DOUBLE -> dst.doubleColumn(c).values()[dstRow] = doubleColumn(c).values()[srcRow];
                 case BOOLEAN -> dst.booleanColumn(c).values()[dstRow] = booleanColumn(c).values()[srcRow];
                 case OBJECT -> dst.objectColumn(c).values()[dstRow] = objectColumn(c).values()[srcRow];
+            }
+            if (columns[c].isNullable()) {
+                dst.columns[c].nulls().set(dstRow, columns[c].nulls().get(srcRow));
             }
         }
     }

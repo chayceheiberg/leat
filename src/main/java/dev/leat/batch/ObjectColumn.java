@@ -21,10 +21,20 @@ import java.util.Arrays;
 public final class ObjectColumn implements Column {
 
     private final Object[] values;
+    private final BitVector nulls;
 
-    /** Creates a column with room for {@code capacity} rows. */
+    /** Creates a column that cannot hold nulls, with room for {@code capacity} rows. */
     public ObjectColumn(int capacity) {
+        this(capacity, false);
+    }
+
+    /**
+     * Creates a column with room for {@code capacity} rows. A nullable column keeps one bit per row
+     * saying whether the row is null; the value in a null row is meaningless.
+     */
+    public ObjectColumn(int capacity, boolean nullable) {
         this.values = new Object[capacity];
+        this.nulls = nullable ? new BitVector(capacity) : null;
     }
 
     /** Returns the backing array. Operators read and write it directly for speed. */
@@ -43,7 +53,28 @@ public final class ObjectColumn implements Column {
     }
 
     @Override
+    public boolean isNullable() {
+        return nulls != null;
+    }
+
+    @Override
+    public BitVector nulls() {
+        if (nulls == null) {
+            throw new IllegalStateException("this column is not nullable");
+        }
+        return nulls;
+    }
+
+    @Override
+    public boolean isNull(int row) {
+        return nulls != null && nulls.get(row);
+    }
+
+    @Override
     public void reset() {
         Arrays.fill(values, null);
+        if (nulls != null) {
+            nulls.clearAll();
+        }
     }
 }

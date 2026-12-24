@@ -167,4 +167,86 @@ class RowTest {
     void aNullHandlerIsRejected() {
         assertThrows(IllegalArgumentException.class, () -> new RowDispatch(null));
     }
+
+    private static final Schema NULLABLE = Schema.builder()
+            .addLong("l", true).addInt("i", true).addDouble("d", true).addBoolean("b", true)
+            .addObject("s", String.class, true).addLong("plain").build();
+
+    private static Batch nullableBatch() {
+        Batch b = Batch.create(NULLABLE, 4);
+        int r0 = b.add(EventKind.INTERVAL, 1, 2);
+        b.longColumn(0).values()[r0] = 5;
+        b.intColumn(1).values()[r0] = 6;
+        b.doubleColumn(2).values()[r0] = 7.5;
+        b.booleanColumn(3).values()[r0] = true;
+        b.objectColumn(4).values()[r0] = "v";
+        b.longColumn(5).values()[r0] = 1;
+        int r1 = b.add(EventKind.INTERVAL, 3, 4);
+        for (int c = 0; c < 5; c++) {
+            b.column(c).nulls().set(r1);
+        }
+        b.longColumn(5).values()[r1] = 2;
+        return b;
+    }
+
+    @Test
+    void isNullTellsNullFromValueByNameAndPosition() {
+        List<String> seen = new ArrayList<>();
+        new RowDispatch(row -> {
+            StringBuilder sb = new StringBuilder();
+            for (int c = 0; c < row.columnCount(); c++) {
+                sb.append(row.isNull(c) ? 'N' : 'v');
+            }
+            seen.add(sb + " " + row.isNull("l") + " " + row.isNull("plain"));
+        }).onBatch(nullableBatch());
+        assertEquals(List.of("vvvvvv false false", "NNNNNv true false"), seen);
+    }
+
+    @Test
+    void gettersOnANullThrowAndObjectGettersReturnNull() {
+        new RowDispatch(row -> {
+            if (row.getLong("plain") == 1) {
+                assertEquals(5, row.getLong("l"));
+                assertEquals("v", row.getString("s"));
+                return;
+            }
+            NullPointerException e = assertThrows(NullPointerException.class, () -> row.getLong("l"));
+            assertTrue(e.getMessage().contains("'l'") && e.getMessage().contains("isNull"), e.getMessage());
+            assertThrows(NullPointerException.class, () -> row.getInt("i"));
+            assertThrows(NullPointerException.class, () -> row.getDouble("d"));
+            assertThrows(NullPointerException.class, () -> row.getBoolean("b"));
+            assertThrows(NullPointerException.class, () -> row.getLong(0));
+            assertEquals(null, row.getString("s"));
+            assertEquals(null, row.getObject("s"));
+            assertEquals(null, row.getObject(4));
+        }).onBatch(nullableBatch());
+    }
+
+    @Test
+    void aCopyKeepsNullsAndToStringShowsThem() {
+        List<Row> kept = new ArrayList<>();
+        List<String> text = new ArrayList<>();
+        new RowDispatch(row -> {
+            kept.add(row.copy());
+            text.add(row.toString());
+        }).onBatch(nullableBatch());
+        assertEquals(false, kept.get(0).isNull("l"));
+        assertEquals(5, kept.get(0).getLong("l"));
+        assertEquals(true, kept.get(1).isNull("l"));
+        assertEquals(true, kept.get(1).isNull("s"));
+        assertEquals("Row(l=5, i=6, d=7.5, b=true, s=v, plain=1)", text.get(0));
+        assertEquals("Row(l=null, i=null, d=null, b=null, s=null, plain=2)", text.get(1));
+    }
+
+    @Test
+    void isNullChecksTheColumnAndTheRowIsStillLive() {
+        List<Row> kept = new ArrayList<>();
+        new RowDispatch(row -> {
+            assertThrows(SchemaException.class, () -> row.isNull(-1));
+            assertThrows(SchemaException.class, () -> row.isNull(99));
+            assertThrows(SchemaException.class, () -> row.isNull("nope"));
+            kept.add(row);
+        }).onBatch(nullableBatch());
+        assertThrows(IllegalStateException.class, () -> kept.get(0).isNull("l"));
+    }
 }

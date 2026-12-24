@@ -29,7 +29,15 @@ class SchemaOfTest {
 
     record Empty() {}
 
-    record Boxed(Long ts) {}
+    record Boxed(Long ts, Integer n, Double d, Boolean b) {}
+
+    record Marked(long ts, @Nullable String venue, String symbol, @Nullable Trade extra, List<String> tags) {}
+
+    record MarkedPrimitive(@Nullable long ts) {}
+
+    record BoxedSmall(Short s) {}
+
+    record BoxedFloat(Float f) {}
 
     record Small(short s) {}
 
@@ -83,12 +91,59 @@ class SchemaOfTest {
     }
 
     @Test
-    void rejectsBoxedTypesAndPrimitivesWithoutAColumnType() {
-        SchemaException boxed = assertThrows(SchemaException.class, () -> Schema.of(Boxed.class));
-        assertEquals(true, boxed.getMessage().contains("'ts'") && boxed.getMessage().contains("boxed"));
-        for (Class<? extends Record> type : List.of(Small.class, Floaty.class, Chars.class, Bytes.class)) {
+    void rejectsTypesWithoutAColumnType() {
+        for (Class<? extends Record> type :
+                List.of(Small.class, Floaty.class, Chars.class, Bytes.class, BoxedSmall.class, BoxedFloat.class)) {
             SchemaException e = assertThrows(SchemaException.class, () -> Schema.of(type));
             assertEquals(true, e.getMessage().contains("no column type"), e.getMessage());
         }
+    }
+
+    @Test
+    void boxedNumbersAndBooleansAreNullableColumnsOfTheSameType() {
+        Schema s = Schema.of(Boxed.class);
+        assertEquals(ColumnType.LONG, s.type(0));
+        assertEquals(ColumnType.INT, s.type(1));
+        assertEquals(ColumnType.DOUBLE, s.type(2));
+        assertEquals(ColumnType.BOOLEAN, s.type(3));
+        for (int i = 0; i < 4; i++) {
+            assertEquals(true, s.isNullable(i), s.name(i));
+        }
+        assertEquals(Schema.builder().addLong("ts", true).addInt("n", true).addDouble("d", true)
+                .addBoolean("b", true).build(), s);
+    }
+
+    @Test
+    void primitivesAndPlainStringsAreNotNullable() {
+        Schema s = Schema.of(Trade.class);
+        for (int i = 0; i < s.size(); i++) {
+            assertEquals(false, s.isNullable(i), s.name(i));
+        }
+    }
+
+    @Test
+    void theNullableAnnotationMakesAStringNullableAndOtherObjectsAlwaysAre() {
+        Schema s = Schema.of(Marked.class);
+        assertEquals(false, s.isNullable(0));
+        assertEquals(true, s.isNullable(1), "@Nullable String");
+        assertEquals(false, s.isNullable(2), "plain String");
+        assertEquals(true, s.isNullable(3), "@Nullable record");
+        assertEquals(true, s.isNullable(4), "a list has no default, so it is always nullable");
+    }
+
+    @Test
+    void nullabilityIsPartOfSchemaEquality() {
+        Schema plain = Schema.builder().addLong("a").build();
+        Schema nullable = Schema.builder().addLong("a", true).build();
+        assertEquals(false, plain.equals(nullable));
+        assertEquals(false, plain.hashCode() == nullable.hashCode());
+        assertEquals("Schema(a LONG?)", nullable.toString());
+        assertEquals("Schema(a LONG)", plain.toString());
+    }
+
+    @Test
+    void aPrimitiveComponentCannotBeMarkedNullable() {
+        SchemaException e = assertThrows(SchemaException.class, () -> Schema.of(MarkedPrimitive.class));
+        assertEquals(true, e.getMessage().contains("Long"), e.getMessage());
     }
 }

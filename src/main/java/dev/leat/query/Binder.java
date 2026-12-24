@@ -261,6 +261,9 @@ final class Binder {
         if (type != SqlType.LONG && type != SqlType.INT) {
             throw new QueryException("E110", "event-time column '" + column + "' must be LONG or INT, not " + type);
         }
+        if (schema.isNullable(index)) {
+            throw new QueryException("E110", "event-time column '" + column + "' must not be nullable: every row needs a time");
+        }
         return column;
     }
 

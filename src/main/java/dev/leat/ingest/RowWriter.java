@@ -34,8 +34,10 @@ import java.util.Objects;
  * RowWriter rows = ingest.rows();
  * rows.setLong("ts", 1000).setInt("tag", 7).append();
  * }</pre>
- * Every row starts from the defaults: zero, {@code false}, or {@code null}, whatever earlier rows
- * held. Only columns you set take other values. The setters
+ * Every row starts from the defaults, whatever earlier rows held: a nullable column starts as
+ * null, and any other column as zero, {@code false}, or the empty string. Only columns you set take
+ * other values. A setter on a nullable column makes it non-null; {@link #setNull(int)} makes it
+ * null again, and fails on a column that is not nullable. The setters
  * check the column's type and throw {@link SchemaException} on a mismatch. The writer collects rows
  * in an internal batch and sends it on when it is full, which is the ingest's batch size, and when
  * a {@linkplain #watermark(long) watermark} is written. Callers do not flush: whoever owns the writer
@@ -116,7 +118,9 @@ public final class RowWriter {
     /** Sets a {@code LONG} column of the row being built. */
     public synchronized RowWriter setLong(int column, long value) {
         check(column, ColumnType.LONG);
-        rowBatch().longColumn(column).values()[pending.count()] = value;
+        Batch b = rowBatch();
+        b.longColumn(column).values()[pending.count()] = value;
+        setPresent(b, column);
         return this;
     }
 
@@ -128,7 +132,9 @@ public final class RowWriter {
     /** Sets an {@code INT} column of the row being built. */
     public synchronized RowWriter setInt(int column, int value) {
         check(column, ColumnType.INT);
-        rowBatch().intColumn(column).values()[pending.count()] = value;
+        Batch b = rowBatch();
+        b.intColumn(column).values()[pending.count()] = value;
+        setPresent(b, column);
         return this;
     }
 
@@ -140,7 +146,9 @@ public final class RowWriter {
     /** Sets a {@code DOUBLE} column of the row being built. */
     public synchronized RowWriter setDouble(int column, double value) {
         check(column, ColumnType.DOUBLE);
-        rowBatch().doubleColumn(column).values()[pending.count()] = value;
+        Batch b = rowBatch();
+        b.doubleColumn(column).values()[pending.count()] = value;
+        setPresent(b, column);
         return this;
     }
 
@@ -152,7 +160,9 @@ public final class RowWriter {
     /** Sets a {@code BOOLEAN} column of the row being built. */
     public synchronized RowWriter setBoolean(int column, boolean value) {
         check(column, ColumnType.BOOLEAN);
-        rowBatch().booleanColumn(column).values()[pending.count()] = value;
+        Batch b = rowBatch();
+        b.booleanColumn(column).values()[pending.count()] = value;
+        setPresent(b, column);
         return this;
     }
 
@@ -164,22 +174,51 @@ public final class RowWriter {
     /**
      * Sets an {@code OBJECT} column of the row being built.
      *
-     * @param value the value, or null; otherwise it must be an instance of the column's declared class
-     * @throws SchemaException if the column is not an object column or the value has the wrong class
+     * @param value the value, or null for a nullable column; otherwise it must be an instance of the
+     *     column's declared class
+     * @throws SchemaException if the column is not an object column, the value has the wrong class,
+     *     or the value is null and the column is not nullable
      */
     public synchronized RowWriter setObject(int column, Object value) {
         check(column, ColumnType.OBJECT);
-        if (value != null && !schema.javaType(column).isInstance(value)) {
+        if (value == null) {
+            return setNull(column);
+        }
+        if (!schema.javaType(column).isInstance(value)) {
             throw new SchemaException("column '" + schema.name(column) + "' holds " + schema.javaType(column).getName()
                     + ", not " + value.getClass().getName());
         }
-        rowBatch().objectColumn(column).values()[pending.count()] = value;
+        Batch b = rowBatch();
+        b.objectColumn(column).values()[pending.count()] = value;
+        setPresent(b, column);
         return this;
     }
 
     /** Sets an {@code OBJECT} column by name. */
     public RowWriter setObject(String column, Object value) {
         return setObject(schema.indexOf(column), value);
+    }
+
+    /**
+     * Sets a column of the row being built to null.
+     *
+     * @throws SchemaException if the column is not nullable
+     */
+    public synchronized RowWriter setNull(int column) {
+        if (column < 0 || column >= schema.size()) {
+            throw new SchemaException("no column " + column + " in " + schema);
+        }
+        if (!schema.isNullable(column)) {
+            throw new SchemaException("column '" + schema.name(column) + "' is not nullable, so it cannot be null");
+        }
+        Batch b = rowBatch();
+        b.column(column).nulls().set(pending.count());
+        return this;
+    }
+
+    /** Sets a column to null by name. */
+    public RowWriter setNull(String column) {
+        return setNull(schema.indexOf(column));
     }
 
     /**
@@ -271,8 +310,18 @@ public final class RowWriter {
                 case INT -> b.intColumn(c).values()[row] = 0;
                 case DOUBLE -> b.doubleColumn(c).values()[row] = 0;
                 case BOOLEAN -> b.booleanColumn(c).values()[row] = false;
-                case OBJECT -> b.objectColumn(c).values()[row] = null;
+                case OBJECT -> b.objectColumn(c).values()[row] = schema.isNullable(c) ? null : "";
             }
+            if (schema.isNullable(c)) {
+                b.column(c).nulls().set(row);
+            }
+        }
+    }
+
+    /** Marks {@code column} of the row being built as not null, if it can be. */
+    private void setPresent(Batch b, int column) {
+        if (schema.isNullable(column)) {
+            b.column(column).nulls().clear(pending.count());
         }
     }
 

@@ -590,7 +590,7 @@ class IngestTest {
         w.setLong(0, 2).append();
         w.flush();
         in.close();
-        assertEquals(List.of("1.5/true/x", "0.0/false/null"), got);
+        assertEquals(List.of("1.5/true/x", "0.0/false/"), got);
     }
 
     @Test
@@ -616,8 +616,8 @@ class IngestTest {
         w.setLong(0, 5).append();
         w.flush();
         in.close();
-        assertEquals(List.of("1:1.5/true/x", "2:2.5/true/y", "3:0.0/false/null", "4:9.5/false/null",
-                "5:0.0/false/null"), got);
+        assertEquals(List.of("1:1.5/true/x", "2:2.5/true/y", "3:0.0/false/", "4:9.5/false/",
+                "5:0.0/false/"), got);
     }
 
     @Test
