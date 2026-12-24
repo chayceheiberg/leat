@@ -142,7 +142,7 @@ class SqlErrorTest {
     @Test
     void reservedWordsCannotBeIdentifiers() {
         for (String word : Lexer.RESERVED) {
-            if (!word.equals("TRUE") && !word.equals("FALSE")) {
+            if (!word.equals("TRUE") && !word.equals("FALSE") && !word.equals("NULL")) {
                 reject("SELECT " + word + " FROM t");
             }
             reject("SELECT a FROM " + word);
@@ -171,6 +171,15 @@ class SqlErrorTest {
         reject("SELECT a BETWEEN 1 FROM t");
         reject("SELECT a BETWEEN 1 AND FROM t");
         reject("SELECT a NOT BETWEEN 1 AND 2 FROM t");
+        reject("SELECT a IS FROM t");
+        reject("SELECT a IS 1 FROM t");
+        reject("SELECT a IS NOT FROM t");
+        reject("SELECT a IS NOT 5 FROM t");
+        reject("SELECT a IS NULL IS NULL FROM t");
+        reject("SELECT a = b IS NULL FROM t");
+        reject("SELECT a IS NOT NOT NULL FROM t");
+        reject("SELECT a NOT NULL FROM t");
+        reject("SELECT is FROM t");
         reject("SELECT a != b FROM t");
         reject("SELECT a == b FROM t");
         reject("SELECT a IN (1) FROM t");

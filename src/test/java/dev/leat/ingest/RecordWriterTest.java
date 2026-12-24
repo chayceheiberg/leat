@@ -32,6 +32,10 @@ class RecordWriterTest {
 
     private record Other(long ts, String symbol) {}
 
+    private record Maybe(long ts, String venue, Double price, Integer qty, Boolean buy) {}
+
+    private record Strict(long ts, @dev.leat.batch.NonNull String symbol) {}
+
     private static final class Sink {
         final List<String> rows = new ArrayList<>();
         final Ingest ingest;
@@ -68,12 +72,67 @@ class RecordWriterTest {
     }
 
     @Test
-    void aNullObjectComponentIsWrittenAsNull() {
+    void aNullInAColumnThatIsNotNullableIsRejectedWithTheColumnName() {
+        Ingest in = new Ingest(Schema.of(Strict.class), "ts", IngestSettings.defaults());
+        List<String> got = new ArrayList<>();
+        in.connect(batch -> {
+            for (int r = 0; r < batch.count(); r++) {
+                if (batch.kind(r) != EventKind.WATERMARK) {
+                    got.add(batch.longColumn(0).values()[r] + "/" + batch.objectColumn(1).values()[r]);
+                }
+            }
+            batch.release();
+        });
+        RecordWriter<Strict> w = RecordWriter.of(in.rows(), Strict.class);
+        SchemaException e = assertThrows(SchemaException.class, () -> w.append(new Strict(1, null)));
+        assertEquals(true, e.getMessage().contains("'symbol'") && e.getMessage().contains("not nullable"),
+                e.getMessage());
+        // The failed record leaves nothing behind: the next one is written whole.
+        w.append(new Strict(2, "A"));
+        in.close();
+        assertEquals(List.of("2/A"), got);
+    }
+
+    @Test
+    void aNullStringIsWrittenAsNullByDefault() {
         Sink sink = new Sink();
         RecordWriter<Tick> w = RecordWriter.of(sink.ingest.rows(), Tick.class);
         w.append(new Tick(1, null, 1, 1, false));
         sink.ingest.close();
         assertEquals(List.of("1/null/1.0/1/false"), data(sink));
+    }
+
+    @Test
+    void nullComponentsOfNullableColumnsAreWrittenAsNullAndOthersAsValues() {
+        Schema schema = Schema.of(Maybe.class);
+        Ingest in = new Ingest(schema, "ts", IngestSettings.defaults());
+        List<String> got = new ArrayList<>();
+        in.connect(batch -> {
+            for (int r = 0; r < batch.count(); r++) {
+                if (batch.kind(r) == EventKind.WATERMARK) {
+                    continue;
+                }
+                StringBuilder sb = new StringBuilder();
+                for (int c = 1; c < schema.size(); c++) {
+                    Object v = batch.column(c).isNull(r) ? "NULL" : switch (schema.type(c)) {
+                        case DOUBLE -> batch.doubleColumn(c).values()[r];
+                        case INT -> batch.intColumn(c).values()[r];
+                        case BOOLEAN -> batch.booleanColumn(c).values()[r];
+                        default -> batch.objectColumn(c).values()[r];
+                    };
+                    sb.append(c > 1 ? "/" : "").append(v);
+                }
+                got.add(sb.toString());
+            }
+            batch.release();
+        });
+        RecordWriter<Maybe> w = RecordWriter.of(in.rows(), Maybe.class);
+        w.append(new Maybe(1, "NYSE", 1.5, 3, true));
+        w.append(new Maybe(2, null, null, null, null));
+        w.append(new Maybe(3, "X", null, 4, false));
+        w.append(new Maybe(4, "Y", 2.5, null, null));
+        in.close();
+        assertEquals(List.of("NYSE/1.5/3/true", "NULL/NULL/NULL/NULL", "X/NULL/4/false", "Y/2.5/NULL/NULL"), got);
     }
 
     @Test

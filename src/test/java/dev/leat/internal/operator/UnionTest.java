@@ -350,4 +350,40 @@ class UnionTest {
         assertTrue(out.batchSizes.size() >= 4);
         assertTrue(out.batchSizes.stream().allMatch(n -> n <= 2));
     }
+
+    @Test
+    void nullsKeepTheirRowsWhenInputsAreMerged() {
+        Schema nullable = Schema.builder().addInt("v", true).addObject("s", String.class, true).build();
+        Union union = Union.of(nullable);
+        List<String> rows = new ArrayList<>();
+        union.connect(batch -> {
+            for (int r = 0; r < batch.count(); r++) {
+                if (batch.kind(r) == EventKind.WATERMARK) {
+                    continue;
+                }
+                rows.add(batch.syncTimes()[r] + ":" + (batch.column(0).isNull(r) ? "NULL" : batch.intColumn(0).values()[r])
+                        + ":" + (batch.column(1).isNull(r) ? "NULL" : batch.objectColumn(1).values()[r]));
+            }
+            batch.release();
+        });
+        Batch left = Batch.create(nullable, 4);
+        int a = left.add(EventKind.INTERVAL, 1, 2);
+        left.intColumn(0).values()[a] = 7;
+        left.objectColumn(1).values()[a] = "l1";
+        int b = left.add(EventKind.INTERVAL, 3, 4);
+        left.column(0).nulls().set(b);
+        left.objectColumn(1).values()[b] = "l3";
+        left.add(EventKind.WATERMARK, 10, 0);
+        Batch right = Batch.create(nullable, 4);
+        int c = right.add(EventKind.INTERVAL, 2, 3);
+        right.intColumn(0).values()[c] = 8;
+        right.column(1).nulls().set(c);
+        int d = right.add(EventKind.INTERVAL, 4, 5);
+        right.column(0).nulls().set(d);
+        right.column(1).nulls().set(d);
+        right.add(EventKind.WATERMARK, 10, 0);
+        union.left().onBatch(left);
+        union.right().onBatch(right);
+        assertEquals(List.of("1:7:l1", "2:8:NULL", "3:NULL:l3", "4:NULL:NULL"), rows);
+    }
 }

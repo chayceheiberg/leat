@@ -30,7 +30,12 @@ public enum SqlType {
     /** A duration in ticks, stored as a long. */
     INTERVAL,
     /** An object column of some other Java type. It can be selected but not used in expressions. */
-    OBJECT;
+    OBJECT,
+    /**
+     * The type of a bare {@code NULL} before it is matched with the expression around it. It never
+     * appears in a result.
+     */
+    NULL;
 
     /** Returns whether values of this type are numbers that widen to each other. */
     public boolean isNumeric() {
@@ -50,6 +55,7 @@ public enum SqlType {
             case LONG, TIMESTAMP, INTERVAL -> ColumnType.LONG;
             case DOUBLE -> ColumnType.DOUBLE;
             case STRING, OBJECT -> ColumnType.OBJECT;
+            case NULL -> throw new IllegalStateException("NULL has no storage type");
         };
     }
 

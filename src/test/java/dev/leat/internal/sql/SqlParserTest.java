@@ -376,6 +376,30 @@ class SqlParserTest {
                 expr("NOT a BETWEEN 1 AND 2"));
     }
 
+    @Test
+    void isNullBindsAtTheLevelOfComparisons() {
+        assertEquals(new Expr.IsNull(col("a"), false), expr("a IS NULL"));
+        assertEquals(new Expr.IsNull(col("a"), true), expr("a IS NOT NULL"));
+        assertEquals(new Expr.IsNull(bin(BinaryOp.ADD, col("a"), num(1)), false), expr("a + 1 IS NULL"));
+        assertEquals(
+                new Expr.Unary(Expr.UnaryOp.NOT, new Expr.IsNull(col("a"), false)), expr("NOT a IS NULL"));
+        assertEquals(
+                bin(BinaryOp.AND, new Expr.IsNull(col("a"), false), new Expr.IsNull(col("b"), true)),
+                expr("a IS NULL AND b IS NOT NULL"));
+        assertEquals(
+                new Expr.IsNull(bin(BinaryOp.EQ, col("a"), col("b")), false), expr("(a = b) IS NULL"));
+        assertEquals(new Expr.IsNull(new Expr.NullLiteral(), false), expr("null is null"));
+    }
+
+    @Test
+    void nullIsALiteralAndAReservedWord() {
+        assertEquals(new Expr.NullLiteral(), expr("NULL"));
+        assertEquals(new Expr.NullLiteral(), expr("nUlL"));
+        assertEquals(bin(BinaryOp.EQ, col("a"), new Expr.NullLiteral()), expr("a = NULL"));
+        assertEquals(new Expr.FunctionCall("COALESCE", false, List.of(col("a"), new Expr.NullLiteral(), num(0))),
+                expr("COALESCE(a, NULL, 0)"));
+    }
+
     // ---- function calls ----
 
     @Test

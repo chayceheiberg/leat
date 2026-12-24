@@ -53,7 +53,12 @@ record BoundQuery(
     enum AggKind { COUNT, SUM, AVG, MIN, MAX }
 
     /** One aggregate call: what it computes, over which expression, and the type of its result. */
-    record AggCall(AggKind kind, Node argument, SqlType resultType) {}
+    record AggCall(AggKind kind, Node argument, SqlType resultType) {
+        /** Returns whether the result can be null: every aggregate but COUNT is null over only null inputs. */
+        boolean nullable() {
+            return kind != AggKind.COUNT && argument != null && argument.nullable();
+        }
+    }
 
     /** One column of the result. */
     record Output(String name, Node node, SqlType type) {}

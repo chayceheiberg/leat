@@ -17,6 +17,7 @@ package dev.leat.query;
 
 import dev.leat.batch.Batch;
 import dev.leat.internal.sql.BinaryOp;
+import java.util.List;
 
 /** The kinds of {@link Node}. */
 final class Nodes {
@@ -27,10 +28,26 @@ final class Nodes {
     static final class Col extends Node {
         private final int index;
         private final SqlType type;
+        private final boolean nullable;
 
         Col(int index, SqlType type) {
+            this(index, type, false);
+        }
+
+        Col(int index, SqlType type, boolean nullable) {
             this.index = index;
             this.type = type;
+            this.nullable = nullable;
+        }
+
+        @Override
+        boolean nullable() {
+            return nullable;
+        }
+
+        @Override
+        boolean isNull(Batch b, int row) {
+            return nullable && b.column(index).isNull(row);
         }
 
         int index() {
@@ -136,6 +153,16 @@ final class Nodes {
         }
 
         @Override
+        boolean nullable() {
+            return left.nullable() || right.nullable();
+        }
+
+        @Override
+        boolean isNull(Batch b, int row) {
+            return left.isNull(b, row) || right.isNull(b, row);
+        }
+
+        @Override
         SqlType type() {
             return type;
         }
@@ -196,6 +223,16 @@ final class Nodes {
         }
 
         @Override
+        boolean nullable() {
+            return operand.nullable();
+        }
+
+        @Override
+        boolean isNull(Batch b, int row) {
+            return operand.isNull(b, row);
+        }
+
+        @Override
         SqlType type() {
             return operand.type();
         }
@@ -218,6 +255,16 @@ final class Nodes {
 
         Abs(Node operand) {
             this.operand = operand;
+        }
+
+        @Override
+        boolean nullable() {
+            return operand.nullable();
+        }
+
+        @Override
+        boolean isNull(Batch b, int row) {
+            return operand.isNull(b, row);
         }
 
         @Override
@@ -253,6 +300,16 @@ final class Nodes {
             this.left = left;
             this.right = right;
             this.mode = mode;
+        }
+
+        @Override
+        boolean nullable() {
+            return left.nullable() || right.nullable();
+        }
+
+        @Override
+        boolean isNull(Batch b, int row) {
+            return left.isNull(b, row) || right.isNull(b, row);
         }
 
         @Override
@@ -300,10 +357,13 @@ final class Nodes {
         private final Node left;
         private final Node right;
 
+        private final boolean nullable;
+
         Logic(boolean and, Node left, Node right) {
             this.and = and;
             this.left = left;
             this.right = right;
+            this.nullable = left.nullable() || right.nullable();
         }
 
         @Override
@@ -312,10 +372,34 @@ final class Nodes {
         }
 
         @Override
+        boolean nullable() {
+            return nullable;
+        }
+
+        @Override
+        boolean isNull(Batch b, int row) {
+            return nullable && tri(b, row) == UNKNOWN;
+        }
+
+        @Override
         boolean evalBool(Batch b, int row) {
+            if (nullable) {
+                return tri(b, row) == TRUE;
+            }
             boolean l = left.evalBool(b, row);
             boolean r = right.evalBool(b, row);
             return and ? l && r : l || r;
+        }
+
+        /** Three-valued AND and OR: false beats unknown in AND, and true beats unknown in OR. */
+        @Override
+        int tri(Batch b, int row) {
+            int l = left.tri(b, row);
+            int r = right.tri(b, row);
+            if (and) {
+                return l == FALSE || r == FALSE ? FALSE : l == UNKNOWN || r == UNKNOWN ? UNKNOWN : TRUE;
+            }
+            return l == TRUE || r == TRUE ? TRUE : l == UNKNOWN || r == UNKNOWN ? UNKNOWN : FALSE;
         }
     }
 
@@ -333,8 +417,126 @@ final class Nodes {
         }
 
         @Override
+        boolean nullable() {
+            return operand.nullable();
+        }
+
+        @Override
+        boolean isNull(Batch b, int row) {
+            return operand.isNull(b, row);
+        }
+
+        @Override
         boolean evalBool(Batch b, int row) {
             return !operand.evalBool(b, row);
+        }
+    }
+
+    /** The literal {@code NULL}, typed by the expression it appears in. It is null for every row. */
+    static final class NullConst extends Node {
+        private final SqlType type;
+
+        NullConst(SqlType type) {
+            this.type = type;
+        }
+
+        @Override
+        SqlType type() {
+            return type;
+        }
+
+        @Override
+        boolean nullable() {
+            return true;
+        }
+
+        @Override
+        boolean isNull(Batch b, int row) {
+            return true;
+        }
+    }
+
+    /** {@code x IS NULL} and {@code x IS NOT NULL}. Never null itself. */
+    static final class IsNull extends Node {
+        private final Node operand;
+        private final boolean negated;
+
+        IsNull(Node operand, boolean negated) {
+            this.operand = operand;
+            this.negated = negated;
+        }
+
+        @Override
+        SqlType type() {
+            return SqlType.BOOLEAN;
+        }
+
+        @Override
+        boolean evalBool(Batch b, int row) {
+            boolean isNull = operand.nullable() && operand.isNull(b, row);
+            return isNull != negated;
+        }
+    }
+
+    /** {@code COALESCE(a, b, ...)}: the first argument that is not null. Null only if all of them are. */
+    static final class Coalesce extends Node {
+        private final List<Node> args;
+        private final SqlType type;
+        private final boolean nullable;
+
+        Coalesce(List<Node> args, SqlType type) {
+            this.args = List.copyOf(args);
+            this.type = type;
+            boolean all = true;
+            for (Node a : args) {
+                all &= a.nullable();
+            }
+            this.nullable = all;
+        }
+
+        @Override
+        SqlType type() {
+            return type;
+        }
+
+        @Override
+        boolean nullable() {
+            return nullable;
+        }
+
+        /** Returns the first argument that is not null for {@code row}, or null if there is none. */
+        private Node first(Batch b, int row) {
+            for (Node a : args) {
+                if (!a.nullable() || !a.isNull(b, row)) {
+                    return a;
+                }
+            }
+            return null;
+        }
+
+        @Override
+        boolean isNull(Batch b, int row) {
+            return first(b, row) == null;
+        }
+
+        @Override
+        long evalLong(Batch b, int row) {
+            return first(b, row).evalLong(b, row);
+        }
+
+        @Override
+        double evalDouble(Batch b, int row) {
+            return first(b, row).evalDouble(b, row);
+        }
+
+        @Override
+        boolean evalBool(Batch b, int row) {
+            return first(b, row).evalBool(b, row);
+        }
+
+        @Override
+        Object evalObj(Batch b, int row) {
+            return first(b, row).evalObj(b, row);
         }
     }
 }

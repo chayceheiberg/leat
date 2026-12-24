@@ -106,6 +106,7 @@ final class SqlFormatter {
         return switch (e) {
             case Expr.Binary b -> b.op().precedence();
             case Expr.Between b -> COMPARE_LEVEL;
+            case Expr.IsNull n -> COMPARE_LEVEL;
             case Expr.Unary u -> u.op() == Expr.UnaryOp.NOT ? NOT_LEVEL : PRIMARY_LEVEL - 1;
             default -> PRIMARY_LEVEL;
         };
@@ -122,6 +123,7 @@ final class SqlFormatter {
             case Expr.DecimalLiteral d -> sb.append(d.value().toPlainString());
             case Expr.StringLiteral s -> sb.append('\'').append(s.value().replace("'", "''")).append('\'');
             case Expr.BooleanLiteral b -> sb.append(b.value() ? "TRUE" : "FALSE");
+            case Expr.NullLiteral n -> sb.append("NULL");
             case DurationLiteral d -> sb.append(d);
             case Expr.ColumnRef c -> {
                 c.qualifier().ifPresent(q -> sb.append(ident(q)).append('.'));
@@ -156,6 +158,10 @@ final class SqlFormatter {
                 expr(sb, b.low(), ADD_LEVEL);
                 sb.append(" AND ");
                 expr(sb, b.high(), ADD_LEVEL);
+            }
+            case Expr.IsNull n -> {
+                expr(sb, n.operand(), ADD_LEVEL);
+                sb.append(n.negated() ? " IS NOT NULL" : " IS NULL");
             }
             case Expr.Binary b -> {
                 int p = b.op().precedence();

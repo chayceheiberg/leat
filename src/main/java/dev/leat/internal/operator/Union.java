@@ -176,6 +176,9 @@ public final class Union extends Emitter {
                 case BOOLEAN -> out.booleanColumn(c).values()[dst] = in.booleanColumn(c).values()[row];
                 case OBJECT -> out.objectColumn(c).values()[dst] = in.objectColumn(c).values()[row];
             }
+            if (schema.isNullable(c)) {
+                out.column(c).nulls().set(dst, in.column(c).isNull(row));
+            }
         }
     }
 

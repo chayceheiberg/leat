@@ -119,6 +119,9 @@ You do not need these to start, but they explain why Leat behaves the way it doe
   arrive behind the newest one, and Leat puts events back in order. An event later than that is
   *late*. You choose whether it is dropped, raises an error, or goes to a side output you can
   read.
+- **Missing values are allowed where you say so.** Declare a column nullable (a `Double` instead of
+  a `double` in your record) and a row can leave it empty. Queries treat a null as SQL does:
+  unknown, tested with `IS NULL` and filled with `COALESCE`.
 - **It is built for volume.** Behind the row API, events travel in batches of typed arrays, one
   array per column, rather than as one object each. A slow live feed can leave a half-full batch
   waiting, so call `engine.maxDelay(Duration.ofMillis(50))` to have it sent after a short wait.
@@ -159,7 +162,6 @@ Then copy the program above into your project and run it.
 
 - Outer joins, joins of more than two streams, and subqueries.
 - `HAVING`, `ORDER BY`, `DISTINCT` and `CASE`.
-- Null values. Columns always have a value. See [the plan](docs/nulls.md).
 - Running totals without a window. Aggregates need `TUMBLE`, `HOP` or `SESSION`.
 - A stable API. Expect changes until the first release.
 

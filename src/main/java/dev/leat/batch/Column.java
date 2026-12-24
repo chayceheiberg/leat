@@ -24,6 +24,20 @@ public sealed interface Column permits LongColumn, IntColumn, DoubleColumn, Bool
     /** Returns the number of rows the column can hold. */
     int capacity();
 
-    /** Prepares the column for reuse. Releases any object references so they can be collected. */
+    /** Returns whether the column can hold nulls. Only a nullable column has a validity bit per row. */
+    boolean isNullable();
+
+    /**
+     * Returns the null bits: bit {@code i} is set when row {@code i} is null. The value stored for a
+     * null row is meaningless and must not be read.
+     *
+     * @throws IllegalStateException if the column is not nullable
+     */
+    BitVector nulls();
+
+    /** Returns whether row {@code row} is null. Always false for a column that is not nullable. */
+    boolean isNull(int row);
+
+    /** Prepares the column for reuse. Releases any object references so they can be collected, and clears the null bits. */
     void reset();
 }

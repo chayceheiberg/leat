@@ -78,7 +78,7 @@ final class Planner {
 
         if (q.where() != null) {
             Node predicate = q.where();
-            tail = tail.connect(new Where((b, r) -> predicate.evalBool(b, r)));
+            tail = tail.connect(new Where(predicate::isTrue));
         }
 
         if (q.windowed()) {
@@ -174,7 +174,7 @@ final class Planner {
             AggCall call = q.aggregates().get(a);
             String as = "$g" + a;
             b = switch (call.kind()) {
-                case COUNT -> b.count(as);
+                case COUNT -> call.argument() == null ? b.count(as) : b.countNonNull(as, "$a" + a);
                 case SUM -> b.sum(as, "$a" + a);
                 case AVG -> b.avg(as, "$a" + a);
                 case MIN -> b.min(as, "$a" + a);
@@ -186,13 +186,24 @@ final class Planner {
 
     /** Adds a column computed by {@code node} to {@code select}. */
     private static void addExpr(Select.Builder select, String name, Node node) {
+        if (node.nullable()) {
+            switch (node.type()) {
+                case INT -> select.intExpr(name, (b, r) -> (int) node.evalLong(b, r), node::isNull);
+                case LONG, TIMESTAMP, INTERVAL -> select.longExpr(name, node::evalLong, node::isNull);
+                case DOUBLE -> select.doubleExpr(name, node::evalDouble, node::isNull);
+                case BOOLEAN -> select.booleanExpr(name, node::evalBool, node::isNull);
+                case STRING -> select.objectExpr(name, String.class, node::evalObj, node::isNull);
+                case OBJECT, NULL -> throw new IllegalStateException("cannot compute a column of type " + node.type());
+            }
+            return;
+        }
         switch (node.type()) {
             case INT -> select.intExpr(name, (b, r) -> (int) node.evalLong(b, r));
             case LONG, TIMESTAMP, INTERVAL -> select.longExpr(name, node::evalLong);
             case DOUBLE -> select.doubleExpr(name, node::evalDouble);
             case BOOLEAN -> select.booleanExpr(name, node::evalBool);
             case STRING -> select.objectExpr(name, String.class, node::evalObj);
-            case OBJECT -> throw new IllegalStateException("cannot compute an object column: " + name);
+            case OBJECT, NULL -> throw new IllegalStateException("cannot compute a column of type " + node.type());
         }
     }
 }

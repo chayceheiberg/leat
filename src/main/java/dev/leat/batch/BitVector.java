@@ -54,6 +54,15 @@ public final class BitVector {
         words[i >>> 6] |= 1L << i;
     }
 
+    /** Sets bit {@code i} to {@code value}. */
+    public void set(int i, boolean value) {
+        if (value) {
+            set(i);
+        } else {
+            clear(i);
+        }
+    }
+
     /** Clears bit {@code i}. */
     public void clear(int i) {
         check(i);

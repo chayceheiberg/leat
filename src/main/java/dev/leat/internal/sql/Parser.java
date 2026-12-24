@@ -385,6 +385,14 @@ final class Parser {
             Expr low = additive();
             expectKeyword("AND");
             return new Expr.Between(left, low, additive());
+        } else if (t.isKeyword("IS")) {
+            advance();
+            boolean negated = atKeyword("NOT");
+            if (negated) {
+                advance();
+            }
+            expectKeyword("NULL");
+            return new Expr.IsNull(left, negated);
         }
         return left;
     }
@@ -451,6 +459,10 @@ final class Parser {
                 if (t.text().equals("TRUE") || t.text().equals("FALSE")) {
                     advance();
                     return new Expr.BooleanLiteral(t.text().equals("TRUE"));
+                }
+                if (t.text().equals("NULL")) {
+                    advance();
+                    return new Expr.NullLiteral();
                 }
             }
             case SYMBOL -> {

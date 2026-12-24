@@ -39,6 +39,10 @@ import java.util.List;
  *
  * <p>Getters are strict about types: {@code getLong} works on a {@code LONG} column only, not on an
  * {@code INT}, and a mismatch throws {@link SchemaException}.
+ *
+ * <p>A column that can be null is tested with {@link #isNull(String)}. The getters for numbers and
+ * booleans throw {@link NullPointerException} on a null, so a missing value is never read as zero;
+ * {@link #getObject(String)} and {@link #getString(String)} return {@code null}.
  */
 public final class Row {
 
@@ -81,10 +85,23 @@ public final class Row {
         return live().syncTimes()[index];
     }
 
+    /** Returns whether column {@code column} is null in this row. Always false for a column that is not nullable. */
+    public boolean isNull(int column) {
+        if (column < 0 || column >= schema.size()) {
+            throw new SchemaException("no column " + column + " in " + schema);
+        }
+        return live().column(column).isNull(index);
+    }
+
+    /** Returns whether the column called {@code column} is null in this row. */
+    public boolean isNull(String column) {
+        return isNull(schema.indexOf(column));
+    }
+
     /** Returns a {@code LONG} column. */
     public long getLong(int column) {
         check(column, ColumnType.LONG);
-        return live().longColumn(column).values()[index];
+        return live().longColumn(column).values()[notNull(column)];
     }
 
     /** Returns a {@code LONG} column by name. */
@@ -95,7 +112,7 @@ public final class Row {
     /** Returns an {@code INT} column. */
     public int getInt(int column) {
         check(column, ColumnType.INT);
-        return live().intColumn(column).values()[index];
+        return live().intColumn(column).values()[notNull(column)];
     }
 
     /** Returns an {@code INT} column by name. */
@@ -106,7 +123,7 @@ public final class Row {
     /** Returns a {@code DOUBLE} column. */
     public double getDouble(int column) {
         check(column, ColumnType.DOUBLE);
-        return live().doubleColumn(column).values()[index];
+        return live().doubleColumn(column).values()[notNull(column)];
     }
 
     /** Returns a {@code DOUBLE} column by name. */
@@ -117,7 +134,7 @@ public final class Row {
     /** Returns a {@code BOOLEAN} column. */
     public boolean getBoolean(int column) {
         check(column, ColumnType.BOOLEAN);
-        return live().booleanColumn(column).values()[index];
+        return live().booleanColumn(column).values()[notNull(column)];
     }
 
     /** Returns a {@code BOOLEAN} column by name. */
@@ -178,7 +195,7 @@ public final class Row {
         }
         List<String> parts = new ArrayList<>();
         for (int c = 0; c < schema.size(); c++) {
-            Object value = switch (schema.type(c)) {
+            Object value = batch.column(c).isNull(index) ? null : switch (schema.type(c)) {
                 case LONG -> batch.longColumn(c).values()[index];
                 case INT -> batch.intColumn(c).values()[index];
                 case DOUBLE -> batch.doubleColumn(c).values()[index];
@@ -188,6 +205,14 @@ public final class Row {
             parts.add(schema.name(c) + "=" + value);
         }
         return "Row(" + String.join(", ", parts) + ")";
+    }
+
+    /** Returns this row's index, after checking that {@code column} is not null in it. */
+    private int notNull(int column) {
+        if (live().column(column).isNull(index)) {
+            throw new NullPointerException("column '" + schema.name(column) + "' is null in this row; check isNull first");
+        }
+        return index;
     }
 
     private Batch live() {
