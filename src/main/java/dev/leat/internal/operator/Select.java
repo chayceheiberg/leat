@@ -167,15 +167,19 @@ public final class Select extends Operator {
             int src = input.indexOf(name);
             int dst = projections.size();
             ColumnType type = input.type(src);
+            boolean nullable = input.isNullable(src);
             switch (type) {
-                case LONG -> output.addLong(as);
-                case INT -> output.addInt(as);
-                case DOUBLE -> output.addDouble(as);
-                case BOOLEAN -> output.addBoolean(as);
-                case OBJECT -> output.addObject(as, input.javaType(src));
+                case LONG -> output.addLong(as, nullable);
+                case INT -> output.addInt(as, nullable);
+                case DOUBLE -> output.addDouble(as, nullable);
+                case BOOLEAN -> output.addBoolean(as, nullable);
+                case OBJECT -> output.addObject(as, input.javaType(src), nullable);
             }
             projections.add((in, out) -> {
                 int n = in.count();
+                if (nullable) {
+                    out.column(dst).nulls().copyFrom(in.column(src).nulls());
+                }
                 switch (type) {
                     case LONG -> System.arraycopy(in.longColumn(src).values(), 0, out.longColumn(dst).values(), 0, n);
                     case INT -> System.arraycopy(in.intColumn(src).values(), 0, out.intColumn(dst).values(), 0, n);
@@ -238,6 +242,99 @@ public final class Select extends Operator {
             projections.add((in, out) -> {
                 Object[] values = out.objectColumn(dst).values();
                 forEachLiveDataRow(in, row -> values[row] = fn.apply(in, row));
+            });
+            return this;
+        }
+
+        /**
+         * Adds a nullable {@code long} column: where {@code isNull} is true for a row the value is
+         * null and {@code fn} is not called for it.
+         */
+        public Builder longExpr(String name, LongFn fn, RowPredicate isNull) {
+            int dst = projections.size();
+            output.addLong(name, true);
+            projections.add((in, out) -> {
+                long[] values = out.longColumn(dst).values();
+                BitVector nulls = out.column(dst).nulls();
+                forEachLiveDataRow(in, row -> {
+                    if (isNull.test(in, row)) {
+                        nulls.set(row);
+                    } else {
+                        values[row] = fn.apply(in, row);
+                    }
+                });
+            });
+            return this;
+        }
+
+        /** Adds a nullable {@code int} column; see {@link #longExpr(String, LongFn, RowPredicate)}. */
+        public Builder intExpr(String name, IntFn fn, RowPredicate isNull) {
+            int dst = projections.size();
+            output.addInt(name, true);
+            projections.add((in, out) -> {
+                int[] values = out.intColumn(dst).values();
+                BitVector nulls = out.column(dst).nulls();
+                forEachLiveDataRow(in, row -> {
+                    if (isNull.test(in, row)) {
+                        nulls.set(row);
+                    } else {
+                        values[row] = fn.apply(in, row);
+                    }
+                });
+            });
+            return this;
+        }
+
+        /** Adds a nullable {@code double} column; see {@link #longExpr(String, LongFn, RowPredicate)}. */
+        public Builder doubleExpr(String name, DoubleFn fn, RowPredicate isNull) {
+            int dst = projections.size();
+            output.addDouble(name, true);
+            projections.add((in, out) -> {
+                double[] values = out.doubleColumn(dst).values();
+                BitVector nulls = out.column(dst).nulls();
+                forEachLiveDataRow(in, row -> {
+                    if (isNull.test(in, row)) {
+                        nulls.set(row);
+                    } else {
+                        values[row] = fn.apply(in, row);
+                    }
+                });
+            });
+            return this;
+        }
+
+        /** Adds a nullable {@code boolean} column; see {@link #longExpr(String, LongFn, RowPredicate)}. */
+        public Builder booleanExpr(String name, BooleanFn fn, RowPredicate isNull) {
+            int dst = projections.size();
+            output.addBoolean(name, true);
+            projections.add((in, out) -> {
+                boolean[] values = out.booleanColumn(dst).values();
+                BitVector nulls = out.column(dst).nulls();
+                forEachLiveDataRow(in, row -> {
+                    if (isNull.test(in, row)) {
+                        nulls.set(row);
+                    } else {
+                        values[row] = fn.apply(in, row);
+                    }
+                });
+            });
+            return this;
+        }
+
+        /** Adds a nullable object column; see {@link #longExpr(String, LongFn, RowPredicate)}. */
+        public Builder objectExpr(String name, Class<?> type, ObjectFn fn, RowPredicate isNull) {
+            int dst = projections.size();
+            output.addObject(name, type, true);
+            projections.add((in, out) -> {
+                Object[] values = out.objectColumn(dst).values();
+                BitVector nulls = out.column(dst).nulls();
+                forEachLiveDataRow(in, row -> {
+                    if (isNull.test(in, row)) {
+                        nulls.set(row);
+                    } else {
+                        values[row] = fn.apply(in, row);
+                    }
+                });
             });
             return this;
         }

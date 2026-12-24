@@ -185,6 +185,7 @@ Rejected: a join must say how far apart events may be. See `E104`.
 - **Decimal literals:** digits with a `.`, such as `2.5`. Type `DOUBLE`. No exponent form in v0.
 - **String literals:** single quotes, with `''` for a quote inside: `'it''s'`.
 - **Boolean literals:** `TRUE`, `FALSE`.
+- **Null literal:** `NULL`. It has no type of its own; it takes the type of the value around it (section 5.5).
 - **Duration literals:** an integer immediately followed by a unit letter, with no space:
   `500ms`, `10s`, `5m`, `2h`, `1d`. The units are `ms` (millisecond), `s` (second), `m` (minute),
   `h` (hour), and `d` (day), in lower case only. There is no month unit, so `m` always means
@@ -192,8 +193,8 @@ Rejected: a join must say how far apart events may be. See `E104`.
   with a one-millisecond tick `10s` is 10000 ticks. A duration that is not a whole number of ticks
   is an error (`E107`): `500ms` is rejected on a stream whose tick is one second.
 
-Reserved words: `AND AS BETWEEN BY FALSE FROM GROUP HOP JOIN NOT ON OR SELECT SESSION TRUE TUMBLE
-USE WHERE WITHIN`. `TIMESTAMP` is recognized only directly after `USE`, so it can still be used as
+Reserved words: `AND AS BETWEEN BY FALSE FROM GROUP HOP IS JOIN NOT NULL ON OR SELECT SESSION TRUE
+TUMBLE USE WHERE WITHIN`. `TIMESTAMP` is recognized only directly after `USE`, so it can still be used as
 a column name.
 
 ## 4. Grammar
@@ -220,7 +221,8 @@ expr          = or_expr ;
 or_expr       = and_expr { "OR" and_expr } ;
 and_expr      = not_expr { "AND" not_expr } ;
 not_expr      = "NOT" not_expr | comparison ;
-comparison    = additive [ comp_op additive | "BETWEEN" additive "AND" additive ] ;
+comparison    = additive [ comp_op additive | "BETWEEN" additive "AND" additive
+                          | "IS" [ "NOT" ] "NULL" ] ;
 comp_op       = "=" | "<>" | "<" | "<=" | ">" | ">=" ;
 additive      = multiplicative { ( "+" | "-" ) multiplicative } ;
 multiplicative= unary { ( "*" | "/" | "%" ) unary } ;
@@ -229,7 +231,7 @@ primary       = literal | column_ref | function_call | "(" expr ")" ;
 
 column_ref    = ident [ "." ident ] ;
 function_call = ident "(" [ "*" | expr { "," expr } ] ")" ;
-literal       = integer | decimal | string | "TRUE" | "FALSE" | interval ;
+literal       = integer | decimal | string | "TRUE" | "FALSE" | "NULL" | interval ;
 interval      = integer_digits ( "ms" | "s" | "m" | "h" | "d" ) ;   (* one token, no space *)
 ident         = unquoted_ident | quoted_ident ;
 ```
@@ -263,8 +265,8 @@ Notes:
 The type names are descriptive only. There is no `CAST` or type syntax in v0, so a query never writes one;
 `INTERVAL` values come from duration literals such as `10s`.
 
-**There are no nulls in v0.** Every column always has a value, and there is no `NULL` literal,
-`IS NULL`, or `COALESCE`. The plan for adding them is in [nulls.md](nulls.md).
+A column can be declared nullable, and then any of these types can also be null. Section 5.5 says
+how. A column that is not nullable never contains a null.
 
 ### 5.2 Conversions
 
@@ -280,13 +282,15 @@ There is no `CAST` in v0. Comparing `STRING` to a number is an error.
 | `%` | `INT` or `LONG` | the wider operand type |
 | `- x` | numeric | same type |
 | `= <> < <= > >=` | two numerics, or two of the same other type | `BOOLEAN` |
-| `AND OR NOT` | `BOOLEAN` | `BOOLEAN` |
+| `AND OR NOT` | `BOOLEAN` | `BOOLEAN` (three-valued with nulls, section 5.5) |
+| `x IS NULL`, `x IS NOT NULL` | any | `BOOLEAN`, never null |
 | `x BETWEEN a AND b` | as for `<=` | `BOOLEAN`, inclusive at both ends |
 | `TIMESTAMP + INTERVAL`, `TIMESTAMP - INTERVAL` | | `TIMESTAMP` |
 | `TIMESTAMP - TIMESTAMP` | | `INTERVAL` |
 | `INTERVAL + INTERVAL`, `INTERVAL - INTERVAL` | | `INTERVAL` |
 
-Precedence, loosest first: `OR`, `AND`, `NOT`, comparison, `+ -`, `* / %`, unary minus.
+Precedence, loosest first: `OR`, `AND`, `NOT`, comparison (including `BETWEEN` and `IS NULL`),
+`+ -`, `* / %`, unary minus.
 
 `AND` and `OR` do not promise short-circuit evaluation. A runtime error such as division by zero
 fails the query (section 8).
@@ -298,12 +302,43 @@ Aggregates, allowed only in the select list of a windowed query (section 7):
 | Function | Argument | Result |
 |---|---|---|
 | `COUNT(*)` | none | `LONG`, number of events |
-| `COUNT(x)` | any | `LONG`, same as `COUNT(*)` since there are no nulls |
+| `COUNT(x)` | any | `LONG`, the number of events where `x` is not null |
 | `SUM(x)` | numeric | `LONG` for `INT` and `LONG`, else `DOUBLE` |
 | `AVG(x)` | numeric | `DOUBLE` |
 | `MIN(x)`, `MAX(x)` | numeric, `STRING`, `TIMESTAMP` | type of `x` |
 
-Scalar functions: `ABS(x)` for numeric `x`. More are added only when this document is updated.
+`SUM`, `AVG`, `MIN` and `MAX` skip null inputs, and are null when every input in the group is null.
+`COUNT` is never null: `COUNT(*)` counts events and `COUNT(x)` counts the non-null `x`.
+
+Scalar functions: `ABS(x)` for numeric `x`, and `COALESCE(a, b, ...)`, which returns the first
+argument that is not null. `COALESCE` needs at least two arguments of one type (numbers widen to each
+other), and is null only if every argument is. More functions are added only when this document is
+updated.
+
+### 5.5 Nulls
+
+A column is either nullable or not, and that is part of its stream's schema. A column that is not
+nullable behaves exactly as it always did.
+
+- **Propagation.** An arithmetic operation, `ABS`, unary minus or comparison with a null operand
+  is null (`1 + NULL` is null, `NULL = NULL` is null, not true). `BETWEEN` is null if any of its
+  three parts is.
+- **Three-valued logic.** `NOT` of null is null. `false AND null` is false and `true OR null` is
+  true, because the answer does not depend on the unknown. Every other combination with a null
+  operand is null.
+- **`WHERE` and `ON`.** A row is kept only if the condition is true. False and null both drop it.
+- **`IS NULL` and `IS NOT NULL`** test for a null and are never null themselves.
+- **`NULL` takes its type from its neighbour.** In `px = NULL` it is a `DOUBLE`; in
+  `COALESCE(venue, NULL)` it is a `STRING`. A `NULL` with nothing to give it a type, such as
+  `SELECT NULL`, is rejected (`E113`).
+- **Result columns.** An expression is nullable if any operand can be null. `COALESCE` is nullable
+  only if all its arguments are, and `IS NULL` never is. `SUM`, `AVG`, `MIN` and `MAX` are nullable
+  when their argument is, and `COUNT` never is. `window_start` and `window_end` are never null.
+- **Grouping.** All the nulls of a grouping key form one group.
+- **Joins.** A null key never matches, not even another null.
+- **Event time.** The event-time column cannot be nullable: every row needs a time (`E110`).
+- **Division by zero** still fails the query, but a null operand is never divided by: only rows
+  where both operands have values are computed.
 
 ## 6. Time and results
 
@@ -365,7 +400,7 @@ tracked separately for each key combination.
 `a JOIN b ON cond WITHIN d` pairs an event from `a` and an event from `b` when `cond` is true and
 the absolute difference of their event times is at most `d`. The output row's event time is the
 later of the two. There is one `WITHIN` bound, symmetric around the left event. The join is an
-inner join; there are no outer joins in v0.
+inner join; there are no outer joins in v0. A row whose join key is null matches nothing.
 
 ## 7. Static rules
 
@@ -404,15 +439,16 @@ Errors are reported before the query starts, except runtime errors.
 | `E107` | Invalid window parameter or duration: zero, `slide > size`, or not a whole number of ticks. |
 | `E108` | Duplicate output column name. |
 | `E109` | No event-time column: the stream has no default and the query has no `USE TIMESTAMP`. |
-| `E110` | Invalid event-time column: it does not exist, or is not `LONG` or `INT`. |
+| `E110` | Invalid event-time column: it does not exist, is not `LONG` or `INT`, or is nullable. |
 | `E111` | The same alias is used for two table references in one query. |
 | `E112` | The streams in one query have different tick units. |
+| `E113` | A `NULL` has no type here, such as `SELECT NULL` or `COALESCE(NULL, NULL)`. |
 | `R201` | Runtime error, such as division by zero. The query stops and reports the error. |
 
 ## 9. Not in v0
 
 Subqueries, `HAVING`, `ORDER BY`, `LIMIT`, `UNION`, `DISTINCT`, outer joins, joins of more than two
-streams, nulls, `CAST`, `CASE`, `IN`, `LIKE`, user-defined functions, DDL and DML (`CREATE`,
+streams, `CAST`, `CASE`, `IN`, `LIKE`, user-defined functions, DDL and DML (`CREATE`,
 `INSERT`), retractions or updating results, and exponent number literals. Stream registration
 (schema, tick unit, default event-time column, ingest settings) is done through the Java API, not
 SQL.
@@ -427,8 +463,9 @@ document.
    explicitly. Implicit is shorter and each table reference has only one event-time column, but
    explicit reads more clearly.
 2. **Windowed results are emitted once, when the window closes.** No early or updated results.
-3. **No nulls at all.** This keeps columns simple (no validity bitmaps) and removes three-valued
-   logic, but real data often has missing values.
+3. **Nulls are opt-in per column.** A column is nullable only if its schema says so, with SQL's
+   three-valued logic where it is. The alternative is making every column nullable, which would cost
+   a validity bitmap everywhere and change the type of every result. See [nulls.md](nulls.md).
 4. **Result event time is `window_start`.** The alternative is `window_end`, which is when the
    result becomes known. I chose `window_start` so a result row's validity interval matches the
    `Validity` model directly.

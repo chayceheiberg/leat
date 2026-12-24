@@ -120,7 +120,7 @@ final class Binder {
         }
 
         if (q.where().isPresent()) {
-            Node w = bind(canon(q.where().get()), new InputScope());
+            Node w = adopt(bind(canon(q.where().get()), new InputScope()), SqlType.BOOLEAN);
             if (w.type() != SqlType.BOOLEAN) {
                 throw new QueryException("E105", "WHERE must be BOOLEAN, not " + w.type());
             }
@@ -185,6 +185,7 @@ final class Binder {
                 continue;
             }
             Node node = bind(key, input);
+            requireTyped(node, "GROUP BY " + raw);
             if (node.type() == SqlType.OBJECT) {
                 throw new QueryException("E105", "cannot group by " + raw + ": unsupported type");
             }
@@ -212,6 +213,7 @@ final class Binder {
         for (int i = 0; i < items.size(); i++) {
             Node node = bind(canonItems.get(i), post);
             String name = items.get(i).outputName(i + 1);
+            requireTyped(node, "output column '" + name + "'");
             if (!names.add(name)) {
                 throw new QueryException("E108", "duplicate output column '" + name + "'");
             }
@@ -228,7 +230,7 @@ final class Binder {
                 for (int c = 0; c < schema.size(); c++) {
                     String name = sides.size() == 1 ? schema.name(c) : side.alias() + "." + schema.name(c);
                     SqlType type = SqlType.ofColumn(schema, c);
-                    outputs.add(new Output(name, new Nodes.Col(side.offset() + c, type), type));
+                    outputs.add(new Output(name, new Nodes.Col(side.offset() + c, type, schema.isNullable(c)), type));
                 }
             }
             return outputs;
@@ -238,6 +240,7 @@ final class Binder {
         for (int i = 0; i < items.size(); i++) {
             Node node = bind(canon(items.get(i).expr()), input);
             String name = items.get(i).outputName(i + 1);
+            requireTyped(node, "output column '" + name + "'");
             if (!names.add(name)) {
                 throw new QueryException("E108", "duplicate output column '" + name + "'");
             }
@@ -300,6 +303,7 @@ final class Binder {
             case Expr.Binary b -> new Expr.Binary(b.op(), canon(b.left()), canon(b.right()));
             case Expr.Unary u -> new Expr.Unary(u.op(), canon(u.operand()));
             case Expr.Between b -> new Expr.Between(canon(b.value()), canon(b.low()), canon(b.high()));
+            case Expr.IsNull n -> new Expr.IsNull(canon(n.operand()), n.negated());
             default -> e;
         };
     }
@@ -369,7 +373,7 @@ final class Binder {
                 join.rightKeys().add(rc.name());
                 continue;
             }
-            Node condition = bind(part, new InputScope());
+            Node condition = adopt(bind(part, new InputScope()), SqlType.BOOLEAN);
             if (condition.type() != SqlType.BOOLEAN) {
                 throw new QueryException("E105", "ON must be BOOLEAN, not " + condition.type());
             }
@@ -408,6 +412,7 @@ final class Binder {
                 collectAggregates(b.right(), out);
             }
             case Expr.Unary u -> collectAggregates(u.operand(), out);
+            case Expr.IsNull n -> collectAggregates(n.operand(), out);
             case Expr.Between b -> {
                 collectAggregates(b.value(), out);
                 collectAggregates(b.low(), out);
@@ -424,7 +429,10 @@ final class Binder {
                 if (call.args().size() != 1) {
                     throw new QueryException("E105", "COUNT takes * or one argument");
                 }
-                bind(call.args().get(0), input);
+                Node counted = adopt(bind(call.args().get(0), input), SqlType.LONG);
+                // COUNT(x) counts the rows where x is not null. For a column that is never null that
+                // is every row, so no argument is computed.
+                return new AggCall(kind, counted.nullable() ? counted : null, SqlType.LONG);
             }
             return new AggCall(kind, null, SqlType.LONG);
         }
@@ -476,7 +484,8 @@ final class Binder {
             if (e instanceof Expr.ColumnRef ref && ref.qualifier().isPresent()) {
                 Side side = sideNamed(ref.qualifier().get());
                 int index = side.schema().indexOf(ref.name());
-                return Optional.of(new Nodes.Col(side.offset() + index, SqlType.ofColumn(side.schema(), index)));
+                return Optional.of(new Nodes.Col(side.offset() + index, SqlType.ofColumn(side.schema(), index),
+                        side.schema().isNullable(index)));
             }
             return Optional.empty();
         }
@@ -513,11 +522,11 @@ final class Binder {
         public Optional<Node> resolve(Expr e) {
             Integer k = keyIndex.get(e);
             if (k != null) {
-                return Optional.of(new Nodes.Col(k, keys.get(k).type()));
+                return Optional.of(new Nodes.Col(k, keys.get(k).type(), keys.get(k).nullable()));
             }
             Integer a = aggIndex.get(e);
             if (a != null) {
-                return Optional.of(new Nodes.Col(keys.size() + a, aggs.get(a).resultType()));
+                return Optional.of(new Nodes.Col(keys.size() + a, aggs.get(a).resultType(), aggs.get(a).nullable()));
             }
             if (e instanceof Expr.ColumnRef ref) {
                 if (ref.name().equals(WINDOW_START)) {
@@ -559,6 +568,8 @@ final class Binder {
             case Expr.DecimalLiteral d -> Nodes.Const.ofDouble(d.value().doubleValue());
             case Expr.StringLiteral s -> Nodes.Const.ofString(s.value());
             case Expr.BooleanLiteral b -> Nodes.Const.ofBool(b.value());
+            case Expr.NullLiteral n -> new Nodes.NullConst(SqlType.NULL);
+            case Expr.IsNull n -> new Nodes.IsNull(bind(n.operand(), scope), n.negated());
             case DurationLiteral d -> Nodes.Const.ofLong(SqlType.INTERVAL, ticks(d, "duration"));
             case Expr.ColumnRef ref -> scope.unknownColumn(ref);
             case Expr.FunctionCall f -> bindFunction(f, scope);
@@ -587,6 +598,9 @@ final class Binder {
             }
             return new Nodes.Abs(arg);
         }
+        if (f.name().equals("COALESCE")) {
+            return bindCoalesce(f, scope);
+        }
         throw new QueryException("E105", "unknown function " + f.name());
     }
 
@@ -594,12 +608,14 @@ final class Binder {
         Node operand = bind(u.operand(), scope);
         return switch (u.op()) {
             case NEGATE -> {
+                operand = adopt(operand, SqlType.LONG);
                 if (!operand.type().isNumeric()) {
                     throw new QueryException("E105", "cannot negate " + operand.type());
                 }
                 yield new Nodes.Negate(operand);
             }
             case NOT -> {
+                operand = adopt(operand, SqlType.BOOLEAN);
                 if (operand.type() != SqlType.BOOLEAN) {
                     throw new QueryException("E105", "NOT needs BOOLEAN, not " + operand.type());
                 }
@@ -612,6 +628,15 @@ final class Binder {
         Node l = bind(b.left(), scope);
         Node r = bind(b.right(), scope);
         BinaryOp op = b.op();
+        if (op == BinaryOp.AND || op == BinaryOp.OR) {
+            l = adopt(l, SqlType.BOOLEAN);
+            r = adopt(r, SqlType.BOOLEAN);
+        } else if (l.type() == SqlType.NULL || r.type() == SqlType.NULL) {
+            SqlType t = l.type() == SqlType.NULL ? r.type() : l.type();
+            t = t == SqlType.NULL ? SqlType.LONG : t;
+            l = adopt(l, t);
+            r = adopt(r, t);
+        }
         return switch (op) {
             case AND, OR -> {
                 if (l.type() != SqlType.BOOLEAN || r.type() != SqlType.BOOLEAN) {
@@ -662,6 +687,12 @@ final class Binder {
     }
 
     private static Node compare(BinaryOp op, Node l, Node r) {
+        if (l.type() == SqlType.NULL || r.type() == SqlType.NULL) {
+            SqlType t = l.type() == SqlType.NULL ? r.type() : l.type();
+            t = t == SqlType.NULL ? SqlType.LONG : t;
+            l = adopt(l, t);
+            r = adopt(r, t);
+        }
         SqlType lt = l.type();
         SqlType rt = r.type();
         Nodes.CompareMode mode;
@@ -677,5 +708,54 @@ final class Binder {
             throw new QueryException("E105", "cannot compare " + lt + " " + op.symbol() + " " + rt);
         }
         return new Nodes.Compare(op, l, r, mode);
+    }
+
+    /** Gives a bare {@code NULL} the type {@code type}; any other node is returned as it is. */
+    private static Node adopt(Node n, SqlType type) {
+        return n.type() == SqlType.NULL ? new Nodes.NullConst(type) : n;
+    }
+
+    /** Rejects a bare {@code NULL}, which has no type to store or group by. */
+    private static void requireTyped(Node n, String where) {
+        if (n.type() == SqlType.NULL) {
+            throw new QueryException("E113", "NULL has no type in " + where
+                    + "; use it next to a typed value, as in COALESCE(a, NULL) or a = NULL");
+        }
+    }
+
+    /** {@code COALESCE(a, b, ...)}: all arguments must have one type, numbers widening to each other. */
+    private Node bindCoalesce(Expr.FunctionCall f, Scope scope) {
+        if (f.star() || f.args().size() < 2) {
+            throw new QueryException("E105", "COALESCE takes at least two arguments");
+        }
+        List<Node> args = new ArrayList<>();
+        for (Expr a : f.args()) {
+            args.add(bind(a, scope));
+        }
+        SqlType type = null;
+        for (Node a : args) {
+            SqlType t = a.type();
+            if (t == SqlType.NULL) {
+                continue;
+            }
+            if (type == null) {
+                type = t;
+            } else if (type.isNumeric() && t.isNumeric()) {
+                type = SqlType.widen(type, t);
+            } else if (type != t) {
+                throw new QueryException("E105", "COALESCE arguments must have one type, not " + type + " and " + t);
+            }
+        }
+        if (type == null) {
+            throw new QueryException("E113", "NULL has no type in COALESCE; give it a typed argument");
+        }
+        if (type == SqlType.OBJECT) {
+            throw new QueryException("E105", "COALESCE does not support " + type);
+        }
+        List<Node> typed = new ArrayList<>();
+        for (Node a : args) {
+            typed.add(adopt(a, type));
+        }
+        return new Nodes.Coalesce(typed, type);
     }
 }

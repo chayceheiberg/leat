@@ -30,12 +30,14 @@ public sealed interface Expr
                 Expr.DecimalLiteral,
                 Expr.StringLiteral,
                 Expr.BooleanLiteral,
+                Expr.NullLiteral,
                 DurationLiteral,
                 Expr.ColumnRef,
                 Expr.FunctionCall,
                 Expr.Binary,
                 Expr.Unary,
-                Expr.Between {
+                Expr.Between,
+                Expr.IsNull {
 
     /**
      * An integer literal. Whether it is an {@code INT} or {@code LONG} is decided later.
@@ -81,6 +83,22 @@ public sealed interface Expr
      * @param value the value
      */
     record BooleanLiteral(boolean value) implements Expr {}
+
+    /** The literal {@code NULL}. Its type is taken from the expression around it. */
+    record NullLiteral() implements Expr {}
+
+    /**
+     * {@code operand IS NULL}, or {@code operand IS NOT NULL} when {@code negated}.
+     *
+     * @param operand the tested expression
+     * @param negated true for {@code IS NOT NULL}
+     */
+    record IsNull(Expr operand, boolean negated) implements Expr {
+        /** Checks the operand is present. */
+        public IsNull {
+            Objects.requireNonNull(operand, "operand");
+        }
+    }
 
     /**
      * A reference to a column.

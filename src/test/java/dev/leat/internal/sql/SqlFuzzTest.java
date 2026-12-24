@@ -29,7 +29,7 @@ class SqlFuzzTest {
 
     private static final List<String> PIECES = List.of(
             "SELECT", "FROM", "WHERE", "GROUP", "BY", "JOIN", "ON", "WITHIN", "USE", "TIMESTAMP",
-            "TUMBLE", "HOP", "SESSION", "AS", "AND", "OR", "NOT", "BETWEEN", "TRUE", "FALSE",
+            "TUMBLE", "HOP", "SESSION", "AS", "AND", "OR", "NOT", "BETWEEN", "TRUE", "FALSE", "IS", "NULL",
             "(", ")", ",", ".", ";", "*", "+", "-", "/", "%", "=", "<>", "<", "<=", ">", ">=",
             "--", "/*", "*/", "'", "''", "\"", "\"\"", "1", "42", "2.5", "10s", "5m", "500ms", "1d",
             "2h", "COUNT", "a", "b", "t", "x_1", "\n", " ", "\t", "\u00e9", "\u0000", "99999999999999999999");

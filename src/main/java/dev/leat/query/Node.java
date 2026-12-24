@@ -27,10 +27,46 @@ import dev.leat.batch.Batch;
  *   <li>{@code evalObj}: {@code STRING} and {@code OBJECT}
  * </ul>
  * Evaluating reads the batch's columns directly, so no values are boxed.
+ *
+ * <p><b>Nulls.</b> A node that {@link #nullable() can be null} is asked {@link #isNull} first, and
+ * its {@code eval} methods are called only for a row where that is false: the value of a null row
+ * is meaningless, and computing with it could fail, for example by dividing by a stale zero.
+ * A node that cannot be null never has its {@code isNull} called in a hot loop.
  */
 abstract class Node {
 
+    /** Three-valued logic: the answers of {@link #tri}. */
+    static final int FALSE = 0;
+    static final int TRUE = 1;
+    static final int UNKNOWN = 2;
+
     abstract SqlType type();
+
+    /** Returns whether this node can be null for some row. A node that cannot be null skips every null check. */
+    boolean nullable() {
+        return false;
+    }
+
+    /** Returns whether this node is null for {@code row}. Only asked of a node that is {@link #nullable()}. */
+    boolean isNull(Batch b, int row) {
+        return false;
+    }
+
+    /**
+     * Returns the value of a {@code BOOLEAN} node as {@link #TRUE}, {@link #FALSE} or {@link #UNKNOWN}
+     * for a null.
+     */
+    int tri(Batch b, int row) {
+        if (nullable() && isNull(b, row)) {
+            return UNKNOWN;
+        }
+        return evalBool(b, row) ? TRUE : FALSE;
+    }
+
+    /** Returns whether a {@code BOOLEAN} node is true for {@code row}; false and null both give false. */
+    boolean isTrue(Batch b, int row) {
+        return tri(b, row) == TRUE;
+    }
 
     long evalLong(Batch b, int row) {
         throw new UnsupportedOperationException(getClass().getSimpleName() + " is not integral");

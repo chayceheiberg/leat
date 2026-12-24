@@ -101,8 +101,8 @@ import java.util.Set;
  *
  * <p><b>Keys.</b> Key columns are compared pairwise by type and Java type, which must be equal
  * ({@link SchemaException} at build time otherwise). Values are compared with {@code equals},
- * so {@code NaN} equals {@code NaN}, {@code -0.0} equals {@code 0.0}, and {@code null} objects
- * equal each other.
+ * so {@code NaN} equals {@code NaN} and {@code -0.0} equals {@code 0.0}. A null key never matches,
+ * not even another null: a row with a null in any key column is dropped from the join, as in SQL.
  *
  * <pre>{@code
  * TemporalJoin join = TemporalJoin.builder(trades, quotes)
@@ -247,6 +247,9 @@ public final class TemporalJoin extends Emitter {
         int row = side.cursor++;
         long t = in.syncTimes()[row];
         Object key = side.keyOf(in, row);
+        if (key == null) {
+            return; // a null key matches nothing, so the row is neither joined nor remembered
+        }
         IntQueue matches = other.store.byKey.get(key);
         if (matches != null) {
             for (int i = 0; i < matches.size(); i++) {
@@ -285,6 +288,9 @@ public final class TemporalJoin extends Emitter {
             case DOUBLE -> out.doubleColumn(dstCol).values()[dstRow] = src.doubleColumn(srcCol).values()[srcRow];
             case BOOLEAN -> out.booleanColumn(dstCol).values()[dstRow] = src.booleanColumn(srcCol).values()[srcRow];
             case OBJECT -> out.objectColumn(dstCol).values()[dstRow] = src.objectColumn(srcCol).values()[srcRow];
+        }
+        if (src.schema().isNullable(srcCol)) {
+            out.column(dstCol).nulls().set(dstRow, src.column(srcCol).isNull(srcRow));
         }
     }
 
@@ -388,12 +394,13 @@ public final class TemporalJoin extends Emitter {
                     throw new SchemaException("duplicate output column '" + name
                             + "'; use leftPrefix/rightPrefix to rename");
                 }
+                boolean nullable = schema.isNullable(i);
                 switch (schema.type(i)) {
-                    case LONG -> sb.addLong(name);
-                    case INT -> sb.addInt(name);
-                    case DOUBLE -> sb.addDouble(name);
-                    case BOOLEAN -> sb.addBoolean(name);
-                    case OBJECT -> sb.addObject(name, schema.javaType(i));
+                    case LONG -> sb.addLong(name, nullable);
+                    case INT -> sb.addInt(name, nullable);
+                    case DOUBLE -> sb.addDouble(name, nullable);
+                    case BOOLEAN -> sb.addBoolean(name, nullable);
+                    case OBJECT -> sb.addObject(name, schema.javaType(i), nullable);
                 }
             }
         }
@@ -422,10 +429,14 @@ public final class TemporalJoin extends Emitter {
             this.store = new Store(schema);
         }
 
+        /** Returns the key of {@code row}, or null if any key column is null, which matches nothing. */
         Object keyOf(Batch b, int row) {
             Object[] values = new Object[keyCols.length];
             for (int i = 0; i < values.length; i++) {
                 int c = keyCols[i];
+                if (schema.isNullable(c) && b.column(c).isNull(row)) {
+                    return null;
+                }
                 values[i] = switch (keyTypes[i]) {
                     case LONG -> b.longColumn(c).values()[row];
                     case INT -> b.intColumn(c).values()[row];

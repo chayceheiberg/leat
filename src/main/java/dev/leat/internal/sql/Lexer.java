@@ -28,8 +28,8 @@ final class Lexer {
 
     /** The reserved words of section 3. */
     static final Set<String> RESERVED = Set.of(
-            "AND", "AS", "BETWEEN", "BY", "FALSE", "FROM", "GROUP", "HOP", "JOIN", "NOT", "ON", "OR",
-            "SELECT", "SESSION", "TRUE", "TUMBLE", "USE", "WHERE", "WITHIN");
+            "AND", "AS", "BETWEEN", "BY", "FALSE", "FROM", "GROUP", "HOP", "IS", "JOIN", "NOT", "NULL", "ON",
+            "OR", "SELECT", "SESSION", "TRUE", "TUMBLE", "USE", "WHERE", "WITHIN");
 
     private final String src;
     private final int len;

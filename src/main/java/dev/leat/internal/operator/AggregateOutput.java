@@ -46,6 +46,14 @@ final class AggregateOutput {
         int col = 0;
         for (int k = 0; k < spec.keyTypes.length; k++) {
             Object v = key.get(k);
+            if (v == null) {
+                out.column(col).nulls().set(row); // a null key; the value slot is meaningless
+                col++;
+                continue;
+            }
+            if (spec.keyNullable[k]) {
+                out.column(col).nulls().clear(row);
+            }
             switch (spec.keyTypes[k]) {
                 case LONG -> out.longColumn(col).values()[row] = (Long) v;
                 case INT -> out.intColumn(col).values()[row] = (Integer) v;
@@ -56,6 +64,14 @@ final class AggregateOutput {
             col++;
         }
         for (int i = 0; i < spec.aggs.length; i++) {
+            if (spec.aggs[i].nullableOutput()) {
+                boolean isNull = spec.aggs[i].isNullResult(state, i);
+                out.column(col).nulls().set(row, isNull);
+                if (isNull) {
+                    col++;
+                    continue;
+                }
+            }
             switch (spec.aggs[i].output) {
                 case LONG -> out.longColumn(col).values()[row] = state.longs[i];
                 case INT -> out.intColumn(col).values()[row] = (int) state.longs[i];

@@ -43,10 +43,10 @@ Engine engine = new Engine().register(
 ```
 
 `long`, `int`, `double` and `boolean` components become columns of those types, and any other
-reference type, such as `String`, becomes an object column of that class. Boxed types (`Long`,
-`Integer`, ...) are rejected, because there are no nulls, and so are `short`, `byte`, `char` and
-`float`, which have no column type: widen them in the record. A record can be private; the library
-reads it by reflection once, when the writer is created.
+reference type, such as `String`, becomes an object column of that class. A boxed `Long`,
+`Integer`, `Double` or `Boolean` is the same column but able to hold a null (see "Missing values"
+below). `short`, `byte`, `char` and `float` have no column type: widen them in the record. A
+record can be private; the library reads it by reflection once, when the writer is created.
 
 If there is no class to describe the data, build the schema by hand:
 
@@ -61,14 +61,43 @@ StreamDef.of("trades", trades, TickUnit.MILLISECONDS);
 ```
 
 - **Column types** are `long`, `int`, `double`, `boolean`, and `object` (a class you name, such as
-  `String`). There are no nulls: an unset value is `0`, `false`, or `null` for objects in the
-  Java API, and the query language has no null at all.
-- **Event time** comes from one `long` or `int` column. `withDefaultTimeColumn("ts")` picks it. A
+  `String`). A column cannot hold a null unless you say so (next section).
+- **Event time** comes from one `long` or `int` column, which cannot be nullable. `withDefaultTimeColumn("ts")` picks it. A
   query can choose another column with `USE TIMESTAMP`.
 - **Tick unit** says what one step of the time column means. Leat cannot tell from a number
   whether it counts milliseconds or seconds, so you must say. It is only used to read duration
   literals: with `MILLISECONDS`, `TUMBLE(1s)` is a window of 1000 ticks. If you declare the wrong
   unit nothing fails; windows are just the wrong size.
+
+### Missing values
+
+Real data has gaps. A column can be declared nullable, and then a row may leave it empty:
+
+```java
+record Trade(long ts, String symbol, Double price, int qty) {}   // price may be missing
+
+Engine engine = new Engine().register(
+        StreamDef.of("trades", Trade.class, TickUnit.MILLISECONDS).withDefaultTimeColumn("ts"));
+engine.query("SELECT symbol, COALESCE(price, 0.0) AS price, price IS NULL AS missing FROM trades")
+      .onRow(row -> System.out.println(row.getString("symbol") + " " + row.getDouble("price")
+              + " " + row.getBoolean("missing")));
+
+RecordWriter<Trade> writer = engine.writer("trades", Trade.class);
+writer.append(new Trade(1000, "ACME", 10.5, 5));
+writer.append(new Trade(2000, "ACME", null, 3));    // prints: ACME 0.0 true
+```
+
+- **Which columns are nullable.** In a record: a boxed `Long`, `Integer`, `Double` or `Boolean`, or
+  a `String` marked `@Nullable` (from `dev.leat.batch`), or any other class. A `long`, `int`,
+  `double`, `boolean` or plain `String` is not. With a schema builder, pass `true`:
+  `Schema.builder().addDouble("price", true)`.
+- **A column that is not nullable rejects null** with an error that names the column, so a null
+  cannot reach a query by accident. An unset one is `0`, `false` or `""`.
+- **In queries,** a null is "unknown", as in SQL. `price > 10` is unknown when `price` is null, and
+  `WHERE` keeps a row only if its condition is true. Test with `IS NULL` and `IS NOT NULL`, and
+  fill gaps with `COALESCE`. Aggregates skip nulls, and a key that is null forms its own group. A
+  null join key matches nothing. Section 5.5 of the [language reference](language.md) has the
+  rules.
 
 ## 3. Write a query and read results
 
@@ -88,6 +117,9 @@ Things to know about results:
   `getLong`, `getInt`, `getDouble`, `getBoolean`, `getString`, `getObject`. They are strict, so
   `getLong` on an `INT` column throws `SchemaException`. `row.eventTime()` is the row's event time.
   `query.outputNames()` and `query.outputTypes()` describe the columns.
+- **Nulls.** `row.isNull("price")` tells you a nullable column has no value there. `getLong`,
+  `getInt`, `getDouble` and `getBoolean` throw `NullPointerException` on a null, so a missing value
+  is never read as `0`; `getString` and `getObject` return `null`.
 - **A row is valid only inside the callback.** The same `Row` object is reused to avoid allocating
   one per result, and using it afterwards throws `IllegalStateException`. Call `row.copy()` to keep
   one.
@@ -126,7 +158,8 @@ rows.setLong("ts", 400).setObject("symbol", "ACME").setDouble("price", 12.0).set
 ```
 
 Setters check the column type and throw `SchemaException` on a mismatch. Any column you do not
-set is `0`, `false`, or `null` for that row. `rows.watermark(t)` adds a watermark row that you, the
+set is `0`, `false` or `""` for that row, or null if the column is nullable. `rows.setNull("price")`
+sets a nullable column to null. `rows.watermark(t)` adds a watermark row that you, the
 source, are promising (section 6).
 
 There is no flush. The writer collects rows into a batch and the engine sends it on when the batch
@@ -257,6 +290,6 @@ The code table is in section 8 of [language.md](language.md).
   `WITHIN` bound. A filter on one side of a join runs after the join.
 - Group and join keys are held as boxed lists, so very high-cardinality keys cost more than
   they should.
-- No nulls, outer joins, `HAVING`, `ORDER BY`, `DISTINCT`, subqueries, or `CASE`. Section 9 of
+- No outer joins, `HAVING`, `ORDER BY`, `DISTINCT`, subqueries, or `CASE`. Section 9 of
   [language.md](language.md) has the full list.
 - The API is not yet stable.

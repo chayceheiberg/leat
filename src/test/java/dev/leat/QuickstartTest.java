@@ -105,6 +105,26 @@ class QuickstartTest {
         assertEquals(List.of("quote at 1"), tooLate);
     }
 
+    record NullableTrade(long ts, String symbol, Double price, int qty) {}
+
+    /** The "Missing values" example in the user guide. */
+    @Test
+    void guideMissingValuesExample() {
+        List<String> lines = new ArrayList<>();
+        Engine engine = new Engine().register(
+                StreamDef.of("trades", NullableTrade.class, TickUnit.MILLISECONDS).withDefaultTimeColumn("ts"));
+        engine.query("SELECT symbol, COALESCE(price, 0.0) AS price, price IS NULL AS missing FROM trades")
+                .onRow(row -> lines.add(row.getString("symbol") + " " + row.getDouble("price")
+                        + " " + row.getBoolean("missing")));
+
+        RecordWriter<NullableTrade> writer = engine.writer("trades", NullableTrade.class);
+        writer.append(new NullableTrade(1000, "ACME", 10.5, 5));
+        writer.append(new NullableTrade(2000, "ACME", null, 3));
+        engine.close();
+
+        assertEquals(List.of("ACME 10.5 false", "ACME 0.0 true"), lines);
+    }
+
     /** The program at the top of the README, with its output collected instead of printed. */
     @Test
     void readmeFirstQuery() {

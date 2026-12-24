@@ -73,6 +73,16 @@ public abstract class AggregateBuilder<B extends AggregateBuilder<B>> {
     }
 
     /**
+     * Adds a count of the events in each group whose {@code column} is not null, named {@code as}.
+     * The column can have any type.
+     *
+     * @throws SchemaException if the column does not exist
+     */
+    public final B countNonNull(String as, String column) {
+        return add(AggregateSpec.Kind.COUNT, as, column);
+    }
+
+    /**
      * Adds the sum of a numeric column. A string column is rejected.
      *
      * @throws SchemaException if the column does not exist or is not numeric
@@ -114,9 +124,13 @@ public abstract class AggregateBuilder<B extends AggregateBuilder<B>> {
     private B add(AggregateSpec.Kind kind, String as, String column) {
         int index = -1;
         ColumnType type = ColumnType.LONG;
+        boolean nullable = false;
         if (column != null) {
             index = input.indexOf(column);
             type = input.type(index);
+            nullable = input.isNullable(index);
+        }
+        if (column != null && kind != AggregateSpec.Kind.COUNT) {
             boolean numeric = type == ColumnType.LONG || type == ColumnType.INT || type == ColumnType.DOUBLE;
             boolean string = type == ColumnType.OBJECT && input.javaType(index) == String.class;
             boolean orderable = kind == AggregateSpec.Kind.MIN || kind == AggregateSpec.Kind.MAX;
@@ -127,7 +141,7 @@ public abstract class AggregateBuilder<B extends AggregateBuilder<B>> {
             }
         }
         aggNames.add(as);
-        aggList.add(new AggregateSpec.Agg(kind, index, type));
+        aggList.add(new AggregateSpec.Agg(kind, index, type, nullable));
         return self();
     }
 
@@ -140,32 +154,36 @@ public abstract class AggregateBuilder<B extends AggregateBuilder<B>> {
         Schema.Builder out = Schema.builder();
         int[] keyColumns = new int[keys.size()];
         ColumnType[] keyTypes = new ColumnType[keys.size()];
+        boolean[] keyNullable = new boolean[keys.size()];
         for (int k = 0; k < keyColumns.length; k++) {
             int src = input.indexOf(keys.get(k));
             keyColumns[k] = src;
             keyTypes[k] = input.type(src);
+            keyNullable[k] = input.isNullable(src);
             String name = keys.get(k);
             switch (keyTypes[k]) {
-                case LONG -> out.addLong(name);
-                case INT -> out.addInt(name);
-                case DOUBLE -> out.addDouble(name);
-                case BOOLEAN -> out.addBoolean(name);
-                case OBJECT -> out.addObject(name, input.javaType(src));
+                case LONG -> out.addLong(name, keyNullable[k]);
+                case INT -> out.addInt(name, keyNullable[k]);
+                case DOUBLE -> out.addDouble(name, keyNullable[k]);
+                case BOOLEAN -> out.addBoolean(name, keyNullable[k]);
+                case OBJECT -> out.addObject(name, input.javaType(src), keyNullable[k]);
             }
         }
         for (int i = 0; i < aggList.size(); i++) {
             String name = aggNames.get(i);
+            boolean nullable = aggList.get(i).nullableOutput();
             switch (aggList.get(i).output) {
-                case LONG -> out.addLong(name);
-                case INT -> out.addInt(name);
-                case DOUBLE -> out.addDouble(name);
-                case OBJECT -> out.addObject(name, String.class);
+                case LONG -> out.addLong(name, nullable);
+                case INT -> out.addInt(name, nullable);
+                case DOUBLE -> out.addDouble(name, nullable);
+                case OBJECT -> out.addObject(name, String.class, nullable);
                 default -> throw new IllegalStateException("unexpected aggregate type");
             }
         }
         out.addLong("window_start");
         out.addLong("window_end");
         return new AggregateSpec(
-                keyColumns, keyTypes, aggList.toArray(new AggregateSpec.Agg[0]), out.build(), batchSize);
+                keyColumns, keyTypes, keyNullable, aggList.toArray(new AggregateSpec.Agg[0]), out.build(),
+                batchSize);
     }
 }

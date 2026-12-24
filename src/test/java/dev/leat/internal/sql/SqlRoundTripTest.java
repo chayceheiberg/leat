@@ -44,7 +44,9 @@ class SqlRoundTripTest {
             "SELECT COUNT(*) FROM t WHERE a = 1 GROUP BY k1, k2 + 1, TUMBLE(1m), k3",
             "SELECT COUNT(*) FROM t GROUP BY HOP(1d, 1ms)",
             "SELECT COUNT(*) FROM t GROUP BY SESSION(2h)",
-            "SELECT timestamp FROM t USE TIMESTAMP timestamp");
+            "SELECT timestamp FROM t USE TIMESTAMP timestamp",
+            "SELECT a IS NULL, a IS NOT NULL, NULL, a + 1 IS NULL, (a IS NULL) = TRUE, NOT a IS NULL FROM t",
+            "SELECT COALESCE(a, NULL, 0) AS v FROM t WHERE a IS NOT NULL AND (b IS NULL OR c > 1)");
 
     private static void assertRoundTrips(String sql) {
         Query first = Sql.parse(sql);
@@ -84,7 +86,7 @@ class SqlRoundTripTest {
     }
 
     private static Expr randomExpr(Random rnd, int depth) {
-        int pick = depth == 0 ? rnd.nextInt(5) : rnd.nextInt(13);
+        int pick = depth == 0 ? rnd.nextInt(5) : rnd.nextInt(15);
         return switch (pick) {
             case 0 -> new Expr.IntegerLiteral(rnd.nextInt(1000));
             case 1 -> SqlParserTest.col("c" + rnd.nextInt(3));
@@ -100,6 +102,8 @@ class SqlRoundTripTest {
             case 10 -> new Expr.Between(
                     randomExpr(rnd, depth - 1), randomExpr(rnd, depth - 1), randomExpr(rnd, depth - 1));
             case 11 -> new Expr.FunctionCall("ABS", false, List.of(randomExpr(rnd, depth - 1)));
+            case 12 -> new Expr.IsNull(randomExpr(rnd, depth - 1), rnd.nextBoolean());
+            case 13 -> new Expr.NullLiteral();
             default -> new Expr.BooleanLiteral(rnd.nextBoolean());
         };
     }
