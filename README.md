@@ -139,6 +139,7 @@ Then copy the program above into your project and run it.
 - **[User guide](docs/guide.md)**: streams, results, pushing events, joins, late data, errors,
   which classes are the supported API, and current limits.
 - **[Query language](docs/language.md)**: every clause, type and error code.
+- **[Benchmarks](docs/benchmarks.md)**: throughput and memory for typical queries, and how to rerun them.
 - **[QuickstartTest](src/test/java/dev/leat/QuickstartTest.java)**: the examples in these pages,
   run as tests so they cannot drift out of date.
 - **[Contributing](CONTRIBUTING.md)**: building, tests, and the one rule about Trill.
