@@ -46,6 +46,29 @@ dependencies {
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
+// Throughput benchmarks live in their own source set so they never reach the published jar:
+// ./gradlew benchmark   (see the task for its options)
+sourceSets {
+    create("benchmark") {
+        compileClasspath += sourceSets.main.get().output
+        runtimeClasspath += sourceSets.main.get().output
+    }
+}
+
+tasks.register<JavaExec>("benchmark") {
+    group = "verification"
+    description = "Measures throughput and memory for typical queries. Takes minutes."
+    classpath = sourceSets["benchmark"].runtimeClasspath
+    mainClass = "dev.leat.bench.Benchmarks"
+    jvmArgs("-Xms2g", "-Xmx2g")
+    // -Pbench=hop     only cases whose name contains "hop"
+    // -Pseconds=30    length of each timed run   -Pruns=3   timed runs per case
+    // -Psweep=false   skip the batch-size sweep
+    for (name in listOf("bench", "seconds", "runs", "sweep")) {
+        providers.gradleProperty(name).orNull?.let { systemProperty("bench.$name", it) }
+    }
+}
+
 tasks.withType<JavaCompile>().configureEach {
     options.encoding = "UTF-8"
     options.compilerArgs.addAll(listOf("-Xlint:all", "-Werror"))
