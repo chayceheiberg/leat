@@ -5,7 +5,7 @@
 <h1 align="center">Leat</h1>
 
 <p align="center">
-  <b>SQL over streams of timestamped events.</b>
+  <b>SQL over streams of timestamped events. One jar, no dependencies, no server.</b>
 </p>
 
 <p align="center">
@@ -17,8 +17,25 @@
 
 Leat runs SQL queries over events as they arrive: sensor readings, trades, clicks, log lines.
 Events are described with a record, queries are plain SQL such as "average temperature per sensor
-every 10 seconds", and each result is handed to a callback once it is final. It is one jar with no
-dependencies and no server to run.
+every 10 seconds", and each result is handed to a callback once it is final. It runs inside the
+application that produces the events, so there is nothing to deploy.
+
+## Why Leat
+
+- **Plain SQL with time built in.** Tumbling, hopping and session windows, and joins of two streams
+  that match events within a time bound, are part of the language, not libraries to assemble.
+- **Correct when events arrive late or out of order.** Queries use the time each event carries.
+  Results are emitted once they are final, and the same events give the same answers whether they
+  arrive live or are replayed from a file.
+- **Fast.** On one thread, the benchmark machine filtered 6.6 million events per second and
+  computed per-key tumbling-window aggregates at 3.9 million per second with 1,000 keys. Events
+  move through the engine in batches of typed column arrays, not as one object each.
+  See [benchmarks](docs/benchmarks.md).
+- **Restarts without losing state.** Open windows, sessions and join state can be saved and
+  restored, so a restarted program carries on with the results it would have given had it never
+  stopped.
+- **Small and checked.** One jar with no dependencies, Java 21. The examples in the docs run as
+  tests, and the build fails if coverage falls below a floor.
 
 ## A first query
 
@@ -32,7 +49,7 @@ import dev.leat.query.TickUnit;
 
 public class FirstQuery {
 
-    // 1. Describe your events with a record. Its fields become the columns.
+    // 1. Describe the events with a record. Its fields become the columns.
     record Reading(long ts, String sensor, double celsius) {}
 
     public static void main(String[] args) {
@@ -75,9 +92,9 @@ starts the next one. Leat prints a window only once it knows nothing earlier can
 live feed that happens as time moves on. Here the events are sent in one go, so everything is
 printed when the engine closes.
 
-## What can I ask?
+## What can be asked?
 
-Queries are a small dialect of SQL. These are the shapes you can build, all checked against the
+Queries are a small dialect of SQL. These are the shapes that can be built, all checked against the
 `readings` stream above (plus a `maintenance` stream for the join):
 
 | I want to... | Query |
@@ -101,22 +118,47 @@ Mistakes are reported with a code, a line and a column:
 E103 at line 1, column 39: GROUP BY needs a window (TUMBLE, HOP or SESSION); an aggregate over an unbounded stream is not allowed
 ```
 
+## Carrying on after a restart
+
+A checkpoint saves everything the queries are holding: windows still open, sessions in progress,
+rows a join remembers, and events waiting to be put in order. After a restart, set up the same
+streams and queries, restore, and carry on.
+
+```java
+// Whenever convenient: save the state of every query.
+try (OutputStream out = Files.newOutputStream(file)) {
+    engine.checkpoint(out);
+}
+
+// After a restart: register the same streams and queries, then restore before sending any events.
+try (InputStream in = Files.newInputStream(file)) {
+    restarted.restore(in);
+}
+```
+
+The program keeps its own position in the source (an offset, say) next to the checkpoint and
+resumes from there. Results then match a run that was never interrupted. On the benchmark machine
+a checkpoint pauses the engine for about 1 ms with 1,000 open groups and 40 to 50 ms with 100,000.
+The [guide](docs/guide.md) covers what must match and what is guaranteed.
+
 ## How it behaves
 
 - **Event time.** Queries use the timestamp each event carries, not the wall clock, so the same
   events give the same answers now or replayed from last year's file.
 - **Answers appear when they are final.** A window is emitted once, when a *watermark* says no
-  earlier event can still arrive. Events may arrive out of order within a `slack` you set; later
+  earlier event can still arrive. Events may arrive out of order within a configurable `slack`; later
   ones are *late* and are dropped, raise an error, or go to a side output.
 - **Nulls work as in SQL.** Declare a column nullable (`Double` rather than `double`) and use
   `IS NULL` and `COALESCE`.
+- **Records inside records.** A field that is itself a record becomes columns named after the path,
+  such as `venue.name`.
 - **Built for volume.** Events travel in batches of typed arrays, one per column, not one object each.
 
 [docs/guide.md](docs/guide.md) explains each of these, with code.
 
 ## Getting started
 
-You need **JDK 21 or newer**. Leat is not on Maven Central yet, so for now build the jar yourself:
+Leat needs **JDK 21 or newer**. It is not on Maven Central yet, so for now the jar is built from source:
 
 ```
 git clone https://github.com/chayceheiberg/leat.git
@@ -124,8 +166,8 @@ cd leat
 ./gradlew jar        # on Windows: gradlew.bat jar
 ```
 
-The jar is `build/libs/leat-0.1.0-SNAPSHOT.jar` and has no dependencies, so adding it to your
-classpath is all you need. In a Gradle project, for example:
+The jar is `build/libs/leat-0.1.0-SNAPSHOT.jar` and has no dependencies, so adding it to the
+classpath is all that is needed. In a Gradle project, for example:
 
 ```kotlin
 dependencies {
@@ -133,20 +175,41 @@ dependencies {
 }
 ```
 
-Then copy the program above into your project and run it.
+Then copy the program above into a project and run it.
 
 ## Learn more
 
-- **[User guide](docs/guide.md)**: streams, results, pushing events, joins, late data, errors,
-  which classes are the supported API, and current limits.
+- **[User guide](docs/guide.md)**: streams, results, pushing events, joins, late data, checkpoints,
+  errors, which classes are the supported API, and current limits.
 - **[Query language](docs/language.md)**: every clause, type and error code.
 - **[Benchmarks](docs/benchmarks.md)**: throughput and memory for typical queries, and how to rerun them.
 - **[QuickstartTest](src/test/java/dev/leat/QuickstartTest.java)**: the examples in these pages,
   run as tests so they cannot drift out of date.
+- **[Design notes](docs/checkpointing.md)**: how checkpoints work, and the
+  [plan for nested records](docs/nested-records.md). Each larger feature starts as a short design
+  document that is reviewed before the code.
 - **[Contributing](CONTRIBUTING.md)**: building, tests, and the one rule about Trill.
 
 Not supported yet: outer joins, joins of more than two streams, subqueries, `HAVING`, `ORDER BY`,
 `DISTINCT`, `CASE`, and aggregates without a window.
+
+## Help wanted
+
+Contributions are welcome, from a bug report to a new operator. Some places to start:
+
+- **Nested records in SQL.** Records already flatten into columns such as `venue.name`. Writing
+  `venue.name` without quotes, and `SELECT *` expanding to those columns, is the planned next step.
+  The [design](docs/nested-records.md) lists the open questions.
+- **More of SQL.** `HAVING`, `CASE`, `DISTINCT`, `ORDER BY`, outer joins. The
+  [language reference](docs/language.md) says what each rule is today.
+- **Benchmarks on other hardware.** The batch-size results suggest a smaller default than 1,024,
+  but only one machine has been measured. Numbers from others would settle it.
+- **Typed results.** Reading a result row into a record, instead of by column name.
+- **Tests that try to break it.** Queries over odd data, late events, and checkpoints taken at
+  awkward moments. The existing tests are the best guide to the style.
+
+Open an issue to talk an idea over first, or just send a pull request. [CONTRIBUTING.md](CONTRIBUTING.md)
+has the build steps.
 
 ## About
 
