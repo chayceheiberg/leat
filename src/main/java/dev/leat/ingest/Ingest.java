@@ -182,6 +182,11 @@ public final class Ingest extends Operator implements AutoCloseable {
         buffer.restoreRows(in);
     }
 
+    /** Returns the schema of the rows this input takes, which is also the schema of its late rows. */
+    public Schema schema() {
+        return schema;
+    }
+
     /** Returns how many rows arrived late: dropped, or sent to the side output. */
     public long lateCount() {
         return lateCount;

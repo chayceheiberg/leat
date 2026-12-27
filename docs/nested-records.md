@@ -100,7 +100,7 @@ An existing rule applies unchanged: two output columns with the same name are `E
 
 ### Output names
 
-An unaliased `venue.name` item is named `venue.name`. An aliased item uses its alias. Result rows are flat: `row.getString("venue.name")`. Rebuilding nested records in results is not part of this design. It could come with typed results (`onRow(Summary.class, ...)`).
+An unaliased `venue.name` item is named `venue.name`. An aliased item uses its alias. Result rows are flat: `row.getString("venue.name")`. Rebuilding nested records in results is not part of this design. Typed results (`onRow(Summary.class, ...)`) exist, but do not rebuild nested records yet: a record component is refused.
 
 ### Aggregates, windows, joins
 
