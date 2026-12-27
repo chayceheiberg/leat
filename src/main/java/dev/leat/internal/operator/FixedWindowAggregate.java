@@ -17,9 +17,13 @@ package dev.leat.internal.operator;
 
 import dev.leat.batch.Batch;
 import dev.leat.batch.Schema;
+import dev.leat.internal.checkpoint.Stateful;
 import dev.leat.operator.Operator;
 import dev.leat.time.EventKind;
 import dev.leat.time.Validity;
+import java.io.DataInput;
+import java.io.DataOutput;
+import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,7 +42,7 @@ import java.util.TreeMap;
  * so it starts after {@code W - size}. The earliest such start is the next multiple of the slide
  * above {@code W - size}, and that is the promise passed on.
  */
-abstract class FixedWindowAggregate extends Operator {
+abstract class FixedWindowAggregate extends Operator implements Stateful {
 
     private final long size;
     private final long slide;
@@ -53,6 +57,51 @@ abstract class FixedWindowAggregate extends Operator {
         this.size = size;
         this.slide = slide;
         this.output = new AggregateOutput(spec, this::emit);
+    }
+
+    @Override
+    public final String kind() {
+        return "fixed-window-aggregate";
+    }
+
+    @Override
+    public final void saveState(DataOutput out) throws IOException {
+        out.writeLong(inputWatermark);
+        out.writeLong(outputWatermark);
+        out.writeInt(open.size());
+        for (Map.Entry<Long, Map<List<Object>, AggregateSpec.State>> window : open.entrySet()) {
+            out.writeLong(window.getKey());
+            out.writeInt(window.getValue().size());
+            for (Map.Entry<List<Object>, AggregateSpec.State> group : window.getValue().entrySet()) {
+                spec.writeKey(out, group.getKey());
+                spec.writeState(out, group.getValue());
+            }
+        }
+    }
+
+    @Override
+    public final void restoreState(DataInput in) throws IOException {
+        if (!open.isEmpty()) {
+            throw new IllegalStateException("the aggregate already holds windows");
+        }
+        inputWatermark = in.readLong();
+        outputWatermark = in.readLong();
+        int windows = in.readInt();
+        for (int w = 0; w < windows; w++) {
+            long start = in.readLong();
+            int groups = in.readInt();
+            if (groups < 0) {
+                throw new IOException("negative group count " + groups);
+            }
+            // Groups are rebuilt in the order they were written, which is their order of first
+            // appearance, so results come out in the same order as in an uninterrupted run.
+            Map<List<Object>, AggregateSpec.State> window = new LinkedHashMap<>();
+            for (int g = 0; g < groups; g++) {
+                List<Object> key = spec.readKey(in);
+                window.put(key, spec.readState(in));
+            }
+            open.put(start, window);
+        }
     }
 
     /** Returns the schema of the batches this operator produces. */

@@ -445,6 +445,17 @@ Errors are reported before the query starts, except runtime errors.
 | `E113` | A `NULL` has no type here, such as `SELECT NULL` or `COALESCE(NULL, NULL)`. |
 | `R201` | Runtime error, such as division by zero. The query stops and reports the error. |
 
+Checkpoint errors come from `Engine.checkpoint` and `Engine.restore` (see section 7 of the
+[user guide](guide.md)), not from queries. They are reported by `CheckpointException`.
+
+| Code | Condition |
+|---|---|
+| `C301` | The checkpoint does not match this engine: a stream, a setting or a query differs. The message shows the first difference. |
+| `C302` | The data is not a checkpoint, is damaged, or was written in a format this version cannot read. |
+| `C303` | A value cannot be saved because its class is not one a checkpoint supports. The message names the column. |
+| `C304` | The engine already received data or was already restored, so it cannot be restored. |
+| `C305` | A query uses a join or a `SESSION` window, which cannot be checkpointed yet. |
+
 ## 9. Not in v0
 
 Subqueries, `HAVING`, `ORDER BY`, `LIMIT`, `UNION`, `DISTINCT`, outer joins, joins of more than two

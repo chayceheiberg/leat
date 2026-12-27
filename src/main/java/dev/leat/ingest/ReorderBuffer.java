@@ -17,6 +17,11 @@ package dev.leat.ingest;
 
 import dev.leat.batch.Batch;
 import dev.leat.batch.Schema;
+import dev.leat.internal.checkpoint.Rows;
+import dev.leat.time.EventKind;
+import java.io.DataInput;
+import java.io.DataOutput;
+import java.io.IOException;
 import java.util.Arrays;
 
 /**
@@ -92,6 +97,42 @@ final class ReorderBuffer {
         heap[0] = heap[--size];
         if (size > 0) {
             siftDown(0);
+        }
+    }
+
+    /** Writes the buffered rows in the order they would be released. */
+    void saveRows(DataOutput out) throws IOException {
+        Integer[] order = new Integer[size];
+        for (int i = 0; i < size; i++) {
+            order[i] = heap[i];
+        }
+        Arrays.sort(order, (a, b) -> before(a, b) ? -1 : before(b, a) ? 1 : 0);
+        out.writeInt(size);
+        for (int slot : order) {
+            out.writeLong(time[slot]);
+            Rows.write(out, store, slot);
+        }
+    }
+
+    /**
+     * Fills an empty buffer with rows written by {@link #saveRows}. Rows are added in release order,
+     * so rows with the same time keep their order.
+     */
+    void restoreRows(DataInput in) throws IOException {
+        if (size != 0) {
+            throw new IllegalStateException("the reorder buffer is not empty");
+        }
+        int count = in.readInt();
+        if (count < 0) {
+            throw new IOException("negative row count " + count);
+        }
+        Batch scratch = Batch.create(schema, 1);
+        for (int i = 0; i < count; i++) {
+            long t = in.readLong();
+            int row = scratch.add(EventKind.INTERVAL, t, t + 1);
+            Rows.read(in, scratch, row);
+            add(t, scratch, row);
+            scratch.clear();
         }
     }
 

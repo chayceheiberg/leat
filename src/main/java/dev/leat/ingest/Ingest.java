@@ -154,6 +154,34 @@ public final class Ingest extends Operator implements AutoCloseable {
         return new RowWriter(this, schema, pool.capacity(), writers::add);
     }
 
+    /**
+     * Writes this stage's state: how far time has advanced and the rows held back for reordering.
+     * Used by {@code Engine.checkpoint}; not for general use.
+     */
+    public synchronized void saveState(java.io.DataOutput out) throws java.io.IOException {
+        out.writeBoolean(seen);
+        out.writeLong(maxSeen);
+        out.writeLong(sourceWatermark);
+        out.writeLong(lastWatermark);
+        out.writeLong(lateCount);
+        out.writeBoolean(closed);
+        buffer.saveRows(out);
+    }
+
+    /**
+     * Replaces the state of this stage, which must not have received data, with what
+     * {@link #saveState} wrote. Used by {@code Engine.restore}; not for general use.
+     */
+    public synchronized void restoreState(java.io.DataInput in) throws java.io.IOException {
+        seen = in.readBoolean();
+        maxSeen = in.readLong();
+        sourceWatermark = in.readLong();
+        lastWatermark = in.readLong();
+        lateCount = in.readLong();
+        closed = in.readBoolean();
+        buffer.restoreRows(in);
+    }
+
     /** Returns how many rows arrived late: dropped, or sent to the side output. */
     public long lateCount() {
         return lateCount;

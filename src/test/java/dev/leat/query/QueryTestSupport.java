@@ -27,6 +27,15 @@ final class QueryTestSupport {
     /** The stream name used by {@link #run} and {@link #errorCode}. */
     static final String STREAM = "t";
 
+    /** Formats a result row as its cells joined by {@code /}, with {@code NULL} for a null. */
+    static String text(Row row, List<SqlType> types) {
+        StringBuilder sb = new StringBuilder();
+        for (int c = 0; c < types.size(); c++) {
+            sb.append(c > 0 ? "/" : "").append(cell(row, c, types.get(c)));
+        }
+        return sb.toString();
+    }
+
     private static String cell(Row r, int c, SqlType type) {
         if (r.isNull(c)) {
             return "NULL";
