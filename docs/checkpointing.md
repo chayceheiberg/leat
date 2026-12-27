@@ -74,7 +74,9 @@ Order matters in two places. Groups within a window are emitted in insertion ord
 
 ### Checking the match
 
-The checkpoint begins with a header that records, for each registered stream, the name, schema, tick unit and ingest settings (slack, late policy, batch size, default time column), and for each query, in order, the SQL text exactly as given to `engine.query`. On restore every item is compared. The first difference raises C301 with both values in the message, for example the two SQL strings.
+The checkpoint begins with a header that records, for each registered stream, the name, schema, tick unit, default time column and the ingest settings that affect results (slack and late policy), and for each query, in order, the SQL text exactly as given to `engine.query`. On restore every item is compared.
+
+Batch size is not recorded or compared. It only decides how rows are grouped for processing and never changes results, so a restored engine may use a different batch size, for example one tuned after the benchmarks in [benchmarks.md](benchmarks.md). The first difference raises C301 with both values in the message, for example the two SQL strings.
 
 Comparing the SQL text and not a hash lets the error say what changed. Whitespace and keyword case count as changes. That is deliberate: it is the simplest rule to explain, and it errs on the side of refusing.
 
