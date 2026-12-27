@@ -92,6 +92,27 @@ starts the next one. Leat prints a window only once it knows nothing earlier can
 live feed that happens as time moves on. Here the events are sent in one go, so everything is
 printed when the engine closes.
 
+## Results as records, or as rows
+
+A result can be read straight into a record. Its components are matched to the result columns by
+name (`windowStart` matches `window_start`), so the compiler checks every use.
+
+```java
+record Summary(String sensor, double average, double peak, long windowStart) {}
+
+engine.query("""
+        SELECT sensor, AVG(celsius) AS average, MAX(celsius) AS peak, window_start
+        FROM readings
+        GROUP BY sensor, TUMBLE(10s)
+        """)
+        .onRow(Summary.class, s -> System.out.println(s.sensor() + " peaked at " + s.peak()));
+```
+
+A record that does not fit the columns is an error as soon as it is registered, listing every
+difference, instead of a wrong value later. The row API from the first program is still there,
+for reading columns directly with no allocation per result, for hearing watermarks, or for queries
+whose columns are not known in advance.
+
 ## What can be asked?
 
 Queries are a small dialect of SQL. These are the shapes that can be built, all checked against the
@@ -204,7 +225,8 @@ Contributions are welcome, from a bug report to a new operator. Some places to s
   [language reference](docs/language.md) says what each rule is today.
 - **Benchmarks on other hardware.** The batch-size results suggest a smaller default than 1,024,
   but only one machine has been measured. Numbers from others would settle it.
-- **Typed results.** Reading a result row into a record, instead of by column name.
+- **Typed results for nested records.** `onRow(Summary.class, ...)` already builds records from flat
+  results. Rebuilding a record inside a record from `venue.name`-style columns is not done yet.
 - **Tests that try to break it.** Queries over odd data, late events, and checkpoints taken at
   awkward moments. The existing tests are the best guide to the style.
 

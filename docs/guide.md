@@ -126,6 +126,34 @@ CompiledQuery query = engine.query("""
 query.onRow(row -> System.out.println(row.getString("symbol") + " " + row.getLong("n")));
 ```
 
+Results can also arrive as records, which gives the compiler something to check:
+
+```java
+record Summary(String symbol, long n, long volume, double avgPrice, long windowStart) {}
+
+query.onRow(Summary.class, s -> System.out.println(s.symbol() + " " + s.n()));
+```
+
+The two ways are equal and can be mixed: `onRow(handler)` reads rows directly, and
+`onRow(Class, handler)` builds a record from each row. Use the first for no allocation per result,
+for watermarks, or for a query whose columns are not known in advance.
+
+- **How a record matches the columns.** Components are matched to result columns by name, in any
+  order. `windowStart` also matches `window_start`; an exact name wins. Every component needs a
+  column and every column needs a component, so a renamed or misspelled column is an error and not
+  a silent zero. Types must agree: `long` or `Long` for a `LONG` column (also `window_start`,
+  timestamps and intervals), `int` or `Integer` for `INT`, `double` or `Double`, `boolean` or
+  `Boolean`, and for an object column its class or a superclass (`String` for text).
+- **Nulls.** A column that can be null (a nullable input column, or `MIN` of one) needs a boxed
+  component such as `Double`, which holds `null`. A primitive is refused.
+- **Checked when registered.** A record that does not fit throws `QueryException` with code
+  `E120` from `onRow`, listing every difference, before any event is pushed.
+- **A record is a copy.** It stays valid after the handler returns, so it can be put in a list or
+  sent to another thread. Nested records are not rebuilt yet; a component that is a record is
+  refused.
+- **Late rows too.** `onLateRow(Reading.class, handler)` takes records of the stream's own type
+  (or `onLateRow("alias", Reading.class, handler)` for a join).
+
 Things to know about results:
 
 - **Rows, with typed getters.** Read a column by name or position with the getter for its type:
@@ -362,7 +390,7 @@ The code table is in section 8 of [language.md](language.md).
 
 ### Which parts are the API
 
-Most programs use `Engine`, `StreamDef`, `Row` and `Schema`, with `IngestSettings` and `LatePolicy`
+Most programs use `Engine`, `StreamDef`, `Row` (or their own records) and `Schema`, with `IngestSettings` and `LatePolicy`
 for late data. Those are the supported API. Raw batches (`Batch`, `Receiver`, `Engine.push`) are
 public for advanced use but may change before 1.0. Everything under `dev.leat.internal` is not
 exported from the Java module and is not part of the API. Code on the classpath can still reach it,

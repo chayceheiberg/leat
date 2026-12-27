@@ -446,6 +446,7 @@ Errors are reported before the query starts, except runtime errors.
 | `E111` | The same alias is used for two table references in one query. |
 | `E112` | The streams in one query have different tick units. |
 | `E113` | A `NULL` has no type here, such as `SELECT NULL` or `COALESCE(NULL, NULL)`. |
+| `E120` | A record given to `onRow(Class, ...)` or `onLateRow(Class, ...)` does not fit the columns: a component without a column, a column without a component, or types that differ. Raised when the handler is registered, not by the query text. |
 | `R201` | Runtime error, such as division by zero. The query stops and reports the error. |
 
 Checkpoint errors come from `Engine.checkpoint` and `Engine.restore` (see section 7 of the

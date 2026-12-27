@@ -101,4 +101,3 @@ A window with no events is never emitted, so an aggregate over a non-nullable co
 - Outer joins, which would be the main source of nulls that no column declared.
 - `CASE`, `NULLIF`, and `CAST`, which have their own null rules.
 - Ordering nulls, because there is no `ORDER BY`.
-- Typed results (`onRow(Summary.class, ...)`) mapping boxed result components to nullable columns.

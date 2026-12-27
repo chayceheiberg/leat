@@ -21,6 +21,8 @@ import dev.leat.internal.checkpoint.Stateful;
 import dev.leat.operator.Emitter;
 import dev.leat.operator.Receiver;
 import java.util.List;
+import java.util.Objects;
+import java.util.function.Consumer;
 
 /**
  * A query turned into a running pipeline of operators.
@@ -140,6 +142,49 @@ public final class CompiledQuery {
     public CompiledQuery onRow(RowHandler handler) {
         last.connect(new RowDispatch(handler));
         return this;
+    }
+
+    /**
+     * Sets where result rows go as records of {@code type}, in event-time order. Call this before
+     * pushing data. It is {@link #onRow(RowHandler)} with each row turned into a record; use that
+     * one to read rows directly, or to hear watermarks.
+     *
+     * <p>Components are matched to result columns by name, with {@code windowStart} also matching
+     * {@code window_start}. Every component needs a column and every column a component, and the
+     * types must agree: {@code long} or {@code Long} for a {@code LONG} column (also for
+     * {@code window_start}, timestamps and intervals), {@code int} or {@code Integer} for
+     * {@code INT}, {@code double} or {@code Double} for {@code DOUBLE}, {@code boolean} or
+     * {@code Boolean} for {@code BOOLEAN}, and an object column's class (a {@code String} for text)
+     * or a superclass for the rest. A column that can be null, such as {@code MIN} of a nullable
+     * column, needs a boxed component. A record is a copy: it stays valid after the handler returns.
+     *
+     * @throws QueryException {@code E120} if the record does not fit the result columns; the
+     *     message lists every difference
+     */
+    public <T extends Record> CompiledQuery onRow(Class<T> type, Consumer<? super T> handler) {
+        return onRow(mapped(RecordMapper.of(type, outputSchema, "result columns"), handler));
+    }
+
+    /**
+     * Sets where late rows of the query's only input go, as records of {@code type}. The record's
+     * components are matched to the stream's columns as in {@link #onRow(Class, Consumer)}. This
+     * is {@link #onLateRow(RowHandler)} with each row turned into a record.
+     *
+     * @throws QueryException {@code E120} if the record does not fit the stream's columns
+     * @throws IllegalStateException if the query is a join; use {@link #onLateRow(String, Class, Consumer)}
+     */
+    public <T extends Record> CompiledQuery onLateRow(Class<T> type, Consumer<? super T> handler) {
+        return onLateRow(mapped(RecordMapper.of(type, input().schema(), "stream's columns"), handler));
+    }
+
+    /** Sets where late rows of the input called {@code alias} go, as records. See {@link #onLateRow(Class, Consumer)}. */
+    public <T extends Record> CompiledQuery onLateRow(String alias, Class<T> type, Consumer<? super T> handler) {
+        return onLateRow(alias, mapped(RecordMapper.of(type, input(alias).schema(), "stream's columns"), handler));
+    }
+
+    private static <T extends Record> RowHandler mapped(RecordMapper<T> mapper, Consumer<? super T> handler) {
+        Objects.requireNonNull(handler, "handler");
+        return row -> handler.accept(mapper.map(row));
     }
 
     /**

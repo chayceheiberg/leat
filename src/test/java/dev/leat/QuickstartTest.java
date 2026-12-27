@@ -152,6 +152,26 @@ class QuickstartTest {
                 "kitchen  window starting at 10000 ms: average 22.0, peak 22.0"), lines);
     }
 
+    /** The records example in the README. */
+    @Test
+    void readmeResultsAsRecords() {
+        record Summary(String sensor, double average, double peak, long windowStart) {}
+        List<String> lines = new ArrayList<>();
+        try (Engine engine = new Engine()) {
+            engine.register(StreamDef.of("readings", Reading.class, TickUnit.MILLISECONDS).withDefaultTimeColumn("ts"));
+            engine.query("""
+                    SELECT sensor, AVG(celsius) AS average, MAX(celsius) AS peak, window_start
+                    FROM readings
+                    GROUP BY sensor, TUMBLE(10s)
+                    """)
+                    .onRow(Summary.class, s -> lines.add(s.sensor() + " peaked at " + s.peak()));
+            var readings = engine.writer("readings", Reading.class);
+            readings.append(new Reading(1_000, "kitchen", 21.0));
+            readings.append(new Reading(4_000, "kitchen", 23.0));
+        }
+        assertEquals(List.of("kitchen peaked at 23.0"), lines);
+    }
+
     /** The checkpoint example in the README: save, restart with the same queries, restore, carry on. */
     @Test
     void readmeCheckpoint(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws java.io.IOException {
