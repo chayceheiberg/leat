@@ -116,9 +116,9 @@ The supported set is fixed and each type has one encoding that does not change w
 
 A restored value must be `equals` and `hashCode`-equal to the original, because group keys and join keys depend on it. Every type above satisfies that.
 
-Any other class raises C303. There are no caller-supplied codecs, now or planned: a checkpoint only holds types whose encoding Leat defines and tests. A stream with a column of another class cannot be checkpointed, and the fix is to convert the value to one of the types above when the event is written, or, for a nested record, to move its fields into the stream's own record so they become columns. The C303 message says this. New types may be added to the set in later versions.
+Any other class raises C303. There are no caller-supplied codecs, now or planned: a checkpoint only holds types whose encoding Leat defines and tests. A stream with a column of another class cannot be checkpointed, and the fix is to convert the value to one of the types above when the event is written. The C303 message says this. New types may be added to the set in later versions.
 
-**Records as values.** A record in an `OBJECT` column is not supported by the first implementation, but support follows directly in step 2 of the plan, so the format reserves for it. The planned encoding writes a record as its components in order, recursively, where every leaf is a type from the list above, and rebuilds it on restore. A record's `equals` and `hashCode` come from its components, so restored values compare equal. The record class is the one the stream's schema already names, so a restore into an engine with a different class fails the ordinary schema match (C301). Things to settle in that step: reading private records and records in modules that do not open to Leat, and whether a record may hold a `null` component (it may, as a null tag). Classes that are not records stay unsupported.
+**Records.** A record needs no encoding of its own. Record components are flattened into ordinary columns when the schema is built (see [nested-records.md](nested-records.md)), so by the time state is saved there are no record values, only the flattened leaf columns. A record is therefore not in the list above. What can still reach C303 is an `OBJECT` column of a class outside the list, which includes a collection of records.
 
 ## The cut: getting a consistent snapshot
 
@@ -165,10 +165,9 @@ As with other tests in this project, each rule is checked by temporarily breakin
 ## Plan
 
 1. Format, `CheckpointException`, the `Engine` API, header matching, and state for ingest and the tumbling aggregate, with the equivalence test.
-2. Records as `OBJECT` values, including records nested in records, with the equivalence test run over streams that carry them.
-3. Hopping and session aggregates.
-4. Temporal join and union.
-5. Pause-time benchmark, user guide section and error codes in the language reference.
+2. Hopping and session aggregates.
+3. Temporal join and union.
+4. Pause-time benchmark, user guide section and error codes in the language reference.
 
 Each step is its own pull request, and each ends with the build and coverage floor passing.
 
