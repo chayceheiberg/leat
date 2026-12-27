@@ -54,7 +54,7 @@ Proposed codes, in a new `C3xx` family, documented in `docs/language.md` next to
 |---|---|
 | C301 | The checkpoint does not match this engine: a stream, setting or query differs. The message names the first difference. |
 | C302 | The data is not a checkpoint, is corrupt (checksum), or has an unsupported format version. |
-| C303 | A value cannot be saved: an `OBJECT` column holds a type the format does not support. |
+| C303 | A value cannot be saved: an `OBJECT` column holds a class outside the supported set. The message names the column and the class. |
 | C304 | `restore` was called on an engine that already received data or already restored. |
 
 ## What is saved
@@ -98,9 +98,25 @@ trailer  : CRC-32 of everything before it
 
 - **Length-prefixed sections** let the reader check that each operator consumed exactly its payload, which catches a mismatch between writer and reader early.
 - **Primitive state** (counts, sums, watermarks) is written as it is.
-- **Group keys and `OBJECT` values** are written with a one-byte type tag: null, long, int, double, boolean or string. Anything else raises C303 at checkpoint time, not at restore time, so a problem is found while the process is still healthy.
+- **Group keys and `OBJECT` values** are written with a one-byte type tag. Anything outside the supported set below raises C303 at checkpoint time, not at restore time, so a problem is found while the process is still healthy.
 - Operators implement a small internal interface to write and read their state (names to be settled in the code). It stays in `dev.leat.internal`, outside the supported API.
 - The format version is 1. Until Leat reaches 1.0, a checkpoint is only guaranteed to restore under the same Leat version that wrote it. The version field exists so that a later release can say so clearly and not misread the data.
+
+### Supported `OBJECT` types
+
+Rows are saved whole, so the types matter beyond group keys: the reorder buffer and the join stores hold every column of every buffered row, whether or not a query uses it. A stream with an unsupported column type could therefore not be checkpointed whenever those hold rows.
+
+The supported set is fixed and each type has one encoding that does not change within a format version:
+
+- `null` (always allowed), `String`, `Long`, `Integer`, `Double`, `Boolean`
+- `Instant`, `Duration`, `LocalDate`, `LocalDateTime`
+- `UUID`, `BigDecimal`, `BigInteger`
+- enums, saved by constant name, so restoring a name that no longer exists fails with C301
+- `byte[]`
+
+A restored value must be `equals` and `hashCode`-equal to the original, because group keys and join keys depend on it. Every type above satisfies that.
+
+Any other class raises C303. There are no caller-supplied codecs, now or planned: a checkpoint only holds types whose encoding Leat defines and tests. A stream with a column of another class cannot be checkpointed, and the fix is to convert the value to one of the types above when the event is written. New types may be added to the set in later versions.
 
 ## The cut: getting a consistent snapshot
 
@@ -156,5 +172,4 @@ Each step is its own pull request, and each ends with the build and coverage flo
 ## Open questions
 
 - **Concurrent feeding.** Is documenting "pause the feeders" enough for the first version, or is an exact cut under concurrency needed?
-- **Unsupported `OBJECT` values.** Refuse them (C303), or let the caller supply a codec? The proposal refuses, and a codec can be added later without changing the format.
 - **Cross-version restore.** Only the same version is guaranteed before 1.0. Should the format be stable from the first release instead?
