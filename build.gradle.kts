@@ -69,6 +69,18 @@ tasks.register<JavaExec>("benchmark") {
     }
 }
 
+tasks.register<JavaExec>("benchmarkCheckpoint") {
+    group = "verification"
+    description = "Measures how long a checkpoint and a restore take for different amounts of state."
+    classpath = sourceSets["benchmark"].runtimeClasspath
+    mainClass = "dev.leat.bench.CheckpointBenchmark"
+    jvmArgs("-Xms2g", "-Xmx2g")
+    // -Pbench=join   only cases whose name contains "join"   -Pruns=15   timed checkpoints per case
+    for (name in listOf("bench", "runs", "warmups")) {
+        providers.gradleProperty(name).orNull?.let { systemProperty("bench.$name", it) }
+    }
+}
+
 tasks.withType<JavaCompile>().configureEach {
     options.encoding = "UTF-8"
     options.compilerArgs.addAll(listOf("-Xlint:all", "-Werror"))

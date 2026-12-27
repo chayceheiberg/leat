@@ -322,7 +322,8 @@ source.seekTo(position);               // then push from there
   recorded next to it is exact only if nothing is written at the same time, so call
   `checkpoint` from the feeding thread or pause the feeders.
 - **Cost.** Writes are paused while the state is copied into memory, not while it is written to the
-  stream. The pause grows with the number of open windows times keys.
+  stream. The pause grows with the number of open windows times keys: on the benchmark machine
+  about 1 ms for 1,000 open groups and 40 to 50 ms for 100,000 (see [benchmarks](benchmarks.md)).
 - **Not encrypted.** A checkpoint holds the query text and the event values and keys in the state.
   Protect it like the data it summarises.
 - **What can be saved.** Text, numbers and booleans, `Instant`, `Duration`, `LocalDate`,
