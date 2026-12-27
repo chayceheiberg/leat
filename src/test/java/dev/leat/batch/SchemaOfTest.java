@@ -33,7 +33,7 @@ class SchemaOfTest {
 
     record Marked(long ts, @NonNull String symbol, String venue, @NonNull Long count, Long other, List<String> tags) {}
 
-    record MarkedOther(@NonNull Trade trade) {}
+    record MarkedOther(@NonNull List<String> tags) {}
 
     record NonNullBoxed(@NonNull Long a, @NonNull Integer b, @NonNull Double c, @NonNull Boolean d) {}
 
@@ -69,8 +69,9 @@ class SchemaOfTest {
         assertEquals(String.class, s.javaType(4));
         assertEquals(List.class, s.javaType(5));
         assertEquals(int[].class, s.javaType(6));
-        assertEquals(Trade.class, s.javaType(7));
         assertEquals("g", s.name(6));
+        assertEquals("h.ts", s.name(7), "a record component is flattened, not kept as one column");
+        assertEquals(11, s.size());
     }
 
     @Test
@@ -155,6 +156,6 @@ class SchemaOfTest {
     @Test
     void aClassWithNoDefaultValueCannotBeMarkedNonNull() {
         SchemaException e = assertThrows(SchemaException.class, () -> Schema.of(MarkedOther.class));
-        assertEquals(true, e.getMessage().contains("'trade'") && e.getMessage().contains("@NonNull"), e.getMessage());
+        assertEquals(true, e.getMessage().contains("'tags'") && e.getMessage().contains("@NonNull"), e.getMessage());
     }
 }

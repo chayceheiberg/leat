@@ -48,6 +48,19 @@ reference type, such as `String`, becomes an object column of that class. A boxe
 below). `short`, `byte`, `char` and `float` have no column type: widen them in the record. A
 record can be private; the library reads it by reflection once, when the writer is created.
 
+A component whose type is another record is flattened into columns named with the path:
+
+```java
+record Venue(String name, String country) {}
+record Trade(long ts, Venue venue, double price) {}   // columns: ts, venue.name, venue.country, price
+```
+
+A nested record may be null, and then all of its columns are null, so every column under it is
+nullable. Mark the component `@NonNull` to say the record is always present; its columns then keep
+their own nullability. Only a component declared as a record is flattened: a `List<Venue>` is one
+object column. Until the dotted path syntax is added to queries, a flattened column is written as
+one quoted name: `SELECT "venue.name" FROM trades WHERE "venue.country" = 'US'`.
+
 If there is no class to describe the data, build the schema by hand:
 
 ```java

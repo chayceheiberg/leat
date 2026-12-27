@@ -71,59 +71,103 @@ public final class Schema {
      * {@code OBJECT} column of that class. {@code short}, {@code byte}, {@code char}, {@code float}
      * and their boxed forms have no column type; widen them in the record instead.
      *
+     * <p>A component whose type is itself a record is flattened: its components become columns of
+     * their own, named with the path, depth first and at any depth.
+     *
+     * <pre>{@code
+     * record Venue(String name, String country) {}
+     * record Trade(long ts, Venue venue, double price) {}
+     * // columns: ts, venue.name, venue.country, price
+     * }</pre>
+     *
+     * <p>A nested record may be null, and then all of its columns are null. So every column under a
+     * record is nullable, whatever its type or {@link NonNull}, unless the record component is
+     * itself marked {@link NonNull}, which says it is always present and leaves its columns with
+     * their own nullability. Only a component declared as a record is flattened: a
+     * {@code List<Venue>} stays one {@code OBJECT} column.
+     *
      * @throws IllegalArgumentException if {@code type} is null or not a record
-     * @throws SchemaException if the record has no components, one has an unsupported type, or a
-     *     component of some other class is marked {@link NonNull}
+     * @throws SchemaException if the record, or one nested in it, has no components, contains
+     *     itself, has a component of an unsupported type, or has a component of some other class
+     *     marked {@link NonNull}. The message names the path of the component.
      */
     public static Schema of(Class<? extends Record> type) {
         if (type == null || !type.isRecord()) {
             throw new IllegalArgumentException("a record class is required, not " + type);
         }
-        RecordComponent[] components = type.getRecordComponents();
-        if (components.length == 0) {
+        if (type.getRecordComponents().length == 0) {
             throw new SchemaException(type.getName() + " has no components, so it has no columns");
         }
         Builder b = builder();
-        for (RecordComponent c : components) {
+        flatten(b, type, type, "", false, new ArrayList<>());
+        return b.build();
+    }
+
+    /**
+     * Adds the columns of {@code type} to {@code b}. A component that is itself a record is entered,
+     * so its components become columns named with the path, such as {@code venue.name}.
+     *
+     * @param root the record {@link #of} was called with, for error messages
+     * @param prefix the path so far, with a trailing dot, or empty at the top
+     * @param underNullable whether a record above this one may be null, which makes every column
+     *     below it nullable
+     * @param open the records being entered, outermost first, to detect a record that contains itself
+     */
+    private static void flatten(Builder b, Class<?> root, Class<?> type, String prefix, boolean underNullable,
+            List<Class<?>> open) {
+        open.add(type);
+        for (RecordComponent c : type.getRecordComponents()) {
             Class<?> t = c.getType();
+            String path = prefix + c.getName();
             boolean nonNull = c.isAnnotationPresent(NonNull.class);
-            if (t == long.class) {
-                b.addLong(c.getName());
+            // A column is nullable if a record above it can be null, or if it is a nullable kind
+            // of column that was not marked @NonNull.
+            boolean nullable = underNullable || !nonNull;
+            if (t.isRecord()) {
+                if (open.contains(t)) {
+                    throw new SchemaException(unsupported(root, path, t,
+                            "refers to a record that contains it, so it cannot be turned into columns"));
+                }
+                if (t.getRecordComponents().length == 0) {
+                    throw new SchemaException(unsupported(root, path, t, "has no components, so it has no columns"));
+                }
+                flatten(b, root, t, path + ".", nullable, open);
+            } else if (t == long.class) {
+                b.addLong(path, underNullable);
             } else if (t == int.class) {
-                b.addInt(c.getName());
+                b.addInt(path, underNullable);
             } else if (t == double.class) {
-                b.addDouble(c.getName());
+                b.addDouble(path, underNullable);
             } else if (t == boolean.class) {
-                b.addBoolean(c.getName());
+                b.addBoolean(path, underNullable);
             } else if (t.isPrimitive()) {
-                throw new SchemaException(unsupported(type, c, "has no column type; use long, int or double"));
+                throw new SchemaException(unsupported(root, path, t, "has no column type; use long, int or double"));
             } else if (t == Long.class) {
-                b.addLong(c.getName(), !nonNull);
+                b.addLong(path, nullable);
             } else if (t == Integer.class) {
-                b.addInt(c.getName(), !nonNull);
+                b.addInt(path, nullable);
             } else if (t == Double.class) {
-                b.addDouble(c.getName(), !nonNull);
+                b.addDouble(path, nullable);
             } else if (t == Boolean.class) {
-                b.addBoolean(c.getName(), !nonNull);
+                b.addBoolean(path, nullable);
             } else if (BOXED.contains(t)) {
-                throw new SchemaException(unsupported(type, c, "has no column type; use Long, Integer or Double"));
+                throw new SchemaException(unsupported(root, path, t, "has no column type; use Long, Integer or Double"));
             } else if (t == String.class) {
-                b.addObject(c.getName(), t, !nonNull);
+                b.addObject(path, t, nullable);
             } else if (nonNull) {
-                throw new SchemaException(unsupported(type, c, "has no default value, so it cannot be @NonNull"));
+                throw new SchemaException(unsupported(root, path, t, "has no default value, so it cannot be @NonNull"));
             } else {
-                b.addObject(c.getName(), t, true);
+                b.addObject(path, t, true);
             }
         }
-        return b.build();
+        open.remove(open.size() - 1);
     }
 
     private static final java.util.Set<Class<?>> BOXED = java.util.Set.of(Short.class, Byte.class, Character.class,
             Float.class);
 
-
-    private static String unsupported(Class<?> type, RecordComponent c, String why) {
-        return "component '" + c.getName() + "' of " + type.getName() + " (" + c.getType().getSimpleName() + ") " + why;
+    private static String unsupported(Class<?> root, String path, Class<?> type, String why) {
+        return "component '" + path + "' of " + root.getName() + " (" + type.getSimpleName() + ") " + why;
     }
 
     /** Returns the number of fields. */

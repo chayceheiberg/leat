@@ -15,6 +15,7 @@
  */
 package dev.leat.ingest;
 
+import dev.leat.batch.NonNull;
 import dev.leat.batch.Schema;
 import dev.leat.batch.SchemaException;
 import java.lang.invoke.MethodHandle;
@@ -23,6 +24,8 @@ import java.lang.invoke.MethodType;
 import java.lang.reflect.InaccessibleObjectException;
 import java.lang.reflect.Method;
 import java.lang.reflect.RecordComponent;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -71,15 +74,53 @@ public final class RecordWriter<T extends Record> {
             throw new SchemaException(type.getName() + " has columns " + wanted + ", but the stream has "
                     + rows.schema());
         }
-        RecordComponent[] components = type.getRecordComponents();
-        Setter[] setters = new Setter[components.length];
-        for (int i = 0; i < components.length; i++) {
-            setters[i] = setter(i, components[i]);
-        }
-        return new RecordWriter<>(rows, type, setters);
+        return new RecordWriter<>(rows, type, settersOf(type, new int[1]));
     }
 
-    private static Setter setter(int column, RecordComponent component) {
+    /**
+     * Builds the setters for the components of {@code type}. {@code next[0]} is the next column to
+     * fill. It advances in the same order as {@link Schema#of(Class)} builds columns, so a nested
+     * record's setters write the columns that flattening gave it.
+     */
+    private static Setter[] settersOf(Class<?> type, int[] next) {
+        List<Setter> setters = new ArrayList<>();
+        for (RecordComponent component : type.getRecordComponents()) {
+            if (component.getType().isRecord()) {
+                setters.add(nestedSetter(component, next));
+            } else {
+                setters.add(setter(next[0]++, component));
+            }
+        }
+        return setters.toArray(new Setter[0]);
+    }
+
+    /**
+     * Reads a nested record once and hands it to the setters of its components. A null record writes
+     * nothing: every row starts with its nullable columns null, and all the columns under a record
+     * that may be null are nullable. A null for a {@link NonNull} component is an error.
+     */
+    private static Setter nestedSetter(RecordComponent component, int[] next) {
+        MethodHandle h = reader(component);
+        Setter[] inner = settersOf(component.getType(), next);
+        boolean required = component.isAnnotationPresent(NonNull.class);
+        String name = component.getName();
+        return (rows, record) -> {
+            Object value = h.invoke(record);
+            if (value == null) {
+                if (required) {
+                    throw new SchemaException("component '" + name + "' of " + component.getDeclaringRecord().getName()
+                            + " is not nullable but was null");
+                }
+                return;
+            }
+            for (Setter setter : inner) {
+                setter.set(rows, value);
+            }
+        };
+    }
+
+    /** Returns a handle that reads {@code component} from a record, taking the record as an Object. */
+    private static MethodHandle reader(RecordComponent component) {
         Method accessor = component.getAccessor();
         MethodHandle handle;
         try {
@@ -89,8 +130,12 @@ public final class RecordWriter<T extends Record> {
             throw new IllegalArgumentException("cannot read component '" + component.getName() + "' of "
                     + component.getDeclaringRecord().getName() + "; make the record public or open its package", e);
         }
+        return handle.asType(MethodType.methodType(component.getType(), Object.class));
+    }
+
+    private static Setter setter(int column, RecordComponent component) {
+        MethodHandle h = reader(component);
         Class<?> t = component.getType();
-        MethodHandle h = handle.asType(MethodType.methodType(t, Object.class));
         if (t == long.class) {
             return (rows, record) -> rows.setLong(column, (long) h.invokeExact(record));
         } else if (t == int.class) {

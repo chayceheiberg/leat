@@ -33,6 +33,10 @@ import java.lang.annotation.Target;
  * null with an error naming the column, and an unset one is {@code 0}, {@code false} or the empty
  * string. Primitives are never null, so the annotation changes nothing for them. Any other class is
  * always nullable, because there is no default value to fill in, and marking one is an error.
+ *
+ * <p>On a component whose type is a record, the annotation says the record is always present, so
+ * its flattened columns keep their own nullability. Without it, a nested record may be null, so all
+ * its columns are nullable.
  */
 @Documented
 @Retention(RetentionPolicy.RUNTIME)
