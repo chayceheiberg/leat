@@ -152,6 +152,36 @@ class QuickstartTest {
                 "kitchen  window starting at 10000 ms: average 22.0, peak 22.0"), lines);
     }
 
+    /** The checkpoint example in the README: save, restart with the same queries, restore, carry on. */
+    @Test
+    void readmeCheckpoint(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws java.io.IOException {
+        java.nio.file.Path file = dir.resolve("state.leat");
+        String sql = "SELECT sensor, AVG(celsius) AS average, MAX(celsius) AS peak, window_start "
+                + "FROM readings GROUP BY sensor, TUMBLE(10s)";
+        StreamDef readings = StreamDef.of("readings", Reading.class, TickUnit.MILLISECONDS).withDefaultTimeColumn("ts");
+        List<String> after = new ArrayList<>();
+        try (Engine engine = new Engine()) {
+            engine.register(readings);
+            engine.query(sql).onRow(row -> { });
+            var writer = engine.writer("readings", Reading.class);
+            writer.append(new Reading(1_000, "kitchen", 21.0));
+            writer.append(new Reading(4_000, "kitchen", 23.0));
+            try (java.io.OutputStream out = java.nio.file.Files.newOutputStream(file)) {
+                engine.checkpoint(out);
+            }
+        }
+        try (Engine restarted = new Engine()) {
+            restarted.register(readings);
+            restarted.query(sql).onRow(row -> after.add(row.getString("sensor") + " " + row.getLong("window_start")
+                    + " " + row.getDouble("average") + " " + row.getDouble("peak")));
+            try (java.io.InputStream in = java.nio.file.Files.newInputStream(file)) {
+                restarted.restore(in);
+            }
+            restarted.writer("readings", Reading.class).append(new Reading(12_000, "kitchen", 22.0));
+        }
+        assertEquals(List.of("kitchen 0 22.0 23.0", "kitchen 10000 22.0 22.0"), after);
+    }
+
     /** Every query shown in the README's table must compile against these streams. */
     @Test
     void readmeQueryShapesCompile() {
