@@ -143,6 +143,9 @@ after its last event. Input for symbol A at ts = 1, 3, 4, 20, 22, then a waterma
 | A | 3 | 1 | 9 |
 | A | 2 | 20 | 27 |
 
+Sessions come out in order of their start. Sessions of different keys that start at the same time
+come out in the order their first events arrived, however the events were batched.
+
 ### 2.5 Temporal join
 
 ```sql
@@ -454,7 +457,7 @@ Checkpoint errors come from `Engine.checkpoint` and `Engine.restore` (see sectio
 | `C302` | The data is not a checkpoint, is damaged, or was written in a format this version cannot read. |
 | `C303` | A value cannot be saved because its class is not one a checkpoint supports. The message names the column. |
 | `C304` | The engine already received data or was already restored, so it cannot be restored. |
-| `C305` | A query uses a join or a `SESSION` window, which cannot be checkpointed yet. |
+| `C305` | A query uses a join, which cannot be checkpointed yet. |
 
 ## 9. Not in v0
 

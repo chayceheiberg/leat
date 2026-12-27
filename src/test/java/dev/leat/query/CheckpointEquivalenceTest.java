@@ -106,6 +106,21 @@ class CheckpointEquivalenceTest {
     }
 
     @Test
+    void aSessionAggregate() throws IOException {
+        check("session", stream(0, LatePolicy.DROP, 1024),
+                List.of("SELECT sensor, COUNT(*) AS n, SUM(v) AS s, MIN(v) AS lo, MAX(v) AS hi FROM r GROUP BY sensor, SESSION(3ms)"),
+                events(14, 600, 0), 24, 25);
+    }
+
+    @Test
+    void sessionsWithDisorderLateRowsAndSeveralQueries() throws IOException {
+        check("session slack", stream(15, LatePolicy.SIDE_OUTPUT, 1024),
+                List.of("SELECT sensor, COUNT(*) AS n, MAX(label) AS m FROM r GROUP BY sensor, SESSION(4ms)",
+                        "SELECT COUNT(*) AS n FROM r GROUP BY SESSION(2ms)", AGGREGATES),
+                events(15, 600, 25), 25, 25);
+    }
+
+    @Test
     void aQueryThatOnlyFiltersAndSelects() throws IOException {
         check("filter", stream(0, LatePolicy.DROP, 1024), List.of("SELECT ts, sensor, v * 2 AS d FROM r WHERE v > 20"),
                 events(5, 600, 0), 15, 20);

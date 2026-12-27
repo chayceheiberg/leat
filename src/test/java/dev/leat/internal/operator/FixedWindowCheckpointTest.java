@@ -15,22 +15,22 @@
  */
 package dev.leat.internal.operator;
 
+import static dev.leat.internal.operator.OperatorCheckpointSupport.INPUT;
+import static dev.leat.internal.operator.OperatorCheckpointSupport.apply;
+import static dev.leat.internal.operator.OperatorCheckpointSupport.check;
+import static dev.leat.internal.operator.OperatorCheckpointSupport.restore;
+import static dev.leat.internal.operator.OperatorCheckpointSupport.rig;
+import static dev.leat.internal.operator.OperatorCheckpointSupport.save;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-import dev.leat.batch.Batch;
-import dev.leat.batch.Schema;
-import dev.leat.operator.Receiver;
-import dev.leat.time.EventKind;
-import dev.leat.time.Validity;
-import java.io.ByteArrayInputStream;
+import dev.leat.internal.operator.OperatorCheckpointSupport.Mark;
+import dev.leat.internal.operator.OperatorCheckpointSupport.Row;
 import java.io.ByteArrayOutputStream;
-import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Random;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
 
@@ -39,14 +39,6 @@ import org.junit.jupiter.api.Test;
  * on, compared as raw batches including the watermark rows that a query's results never show.
  */
 class FixedWindowCheckpointTest {
-
-    private static final Schema INPUT = Schema.builder().addObject("k", String.class).addDouble("v", true).build();
-
-    private sealed interface Step permits Row, Mark {}
-
-    private record Row(long ts, String k, Double v) implements Step {}
-
-    private record Mark(long time) implements Step {}
 
     private static Supplier<FixedWindowAggregate> tumbling() {
         return () -> TumblingAggregate.from(INPUT).size(10).groupBy("k").count("n").sum("s", "v").min("lo", "v")
@@ -59,110 +51,6 @@ class FixedWindowCheckpointTest {
 
     private static Supplier<FixedWindowAggregate> textual() {
         return () -> TumblingAggregate.from(INPUT).size(10).groupBy("k").min("lo", "k").max("hi", "k").build();
-    }
-
-    private static List<String> render(Batch batch) {
-        List<String> lines = new ArrayList<>();
-        for (int r = 0; r < batch.count(); r++) {
-            StringBuilder sb = new StringBuilder(batch.kind(r) + " " + batch.syncTimes()[r] + " " + batch.otherTimes()[r]);
-            if (batch.kind(r) != EventKind.WATERMARK) {
-                Schema schema = batch.schema();
-                for (int c = 0; c < schema.size(); c++) {
-                    sb.append(' ');
-                    if (batch.column(c).isNull(r)) {
-                        sb.append("null");
-                        continue;
-                    }
-                    sb.append(switch (schema.type(c)) {
-                        case LONG -> batch.longColumn(c).values()[r];
-                        case INT -> batch.intColumn(c).values()[r];
-                        case DOUBLE -> batch.doubleColumn(c).values()[r];
-                        case BOOLEAN -> batch.booleanColumn(c).values()[r];
-                        case OBJECT -> batch.objectColumn(c).values()[r];
-                    });
-                }
-            }
-            lines.add(sb.toString());
-        }
-        return lines;
-    }
-
-    private static FixedWindowAggregate rig(Supplier<FixedWindowAggregate> make, List<String> into) {
-        FixedWindowAggregate op = make.get();
-        Receiver sink = batch -> {
-            into.addAll(render(batch));
-            batch.release();
-        };
-        op.connect(sink);
-        return op;
-    }
-
-    private static void apply(FixedWindowAggregate op, Step step) {
-        Batch batch = Batch.create(INPUT, 1);
-        if (step instanceof Row row) {
-            int r = batch.add(EventKind.INTERVAL, row.ts(), row.ts() + 1);
-            batch.objectColumn(0).values()[r] = row.k();
-            if (row.v() == null) {
-                batch.column(1).nulls().set(r);
-            } else {
-                batch.doubleColumn(1).values()[r] = row.v();
-            }
-        } else {
-            batch.add(EventKind.WATERMARK, ((Mark) step).time(), 0);
-        }
-        op.onBatch(batch);
-    }
-
-    /** Rows in time order with a watermark now and then that stays behind the rows still to come. */
-    private static List<Step> steps(long seed) {
-        Random random = new Random(seed);
-        List<Step> steps = new ArrayList<>();
-        long time = 0;
-        for (int i = 0; i < 300; i++) {
-            time += random.nextInt(3);
-            if (random.nextInt(12) == 0) {
-                steps.add(new Mark(time));
-            } else {
-                steps.add(new Row(time, "k" + random.nextInt(4), random.nextInt(4) == 0 ? null : (double) random.nextInt(50)));
-            }
-        }
-        steps.add(new Mark(Validity.FOREVER));
-        return steps;
-    }
-
-    private static byte[] save(FixedWindowAggregate op) throws IOException {
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        op.saveState(new DataOutputStream(bytes));
-        return bytes.toByteArray();
-    }
-
-    private static void restore(FixedWindowAggregate op, byte[] state) throws IOException {
-        DataInputStream in = new DataInputStream(new ByteArrayInputStream(state));
-        op.restoreState(in);
-        assertEquals(0, in.available(), "the whole state is read");
-    }
-
-    private static void check(Supplier<FixedWindowAggregate> make) throws IOException {
-        for (long seed = 1; seed <= 3; seed++) {
-            List<Step> steps = steps(seed);
-            List<String> expected = new ArrayList<>();
-            FixedWindowAggregate whole = rig(make, expected);
-            steps.forEach(step -> apply(whole, step));
-            for (int split = 0; split <= steps.size(); split += 11) {
-                List<String> actual = new ArrayList<>();
-                FixedWindowAggregate first = rig(make, actual);
-                for (Step step : steps.subList(0, split)) {
-                    apply(first, step);
-                }
-                byte[] state = save(first);
-                FixedWindowAggregate second = rig(make, actual);
-                restore(second, state);
-                for (Step step : steps.subList(split, steps.size())) {
-                    apply(second, step);
-                }
-                assertEquals(expected, actual, "split at " + split);
-            }
-        }
     }
 
     @Test

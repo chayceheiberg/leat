@@ -1,6 +1,6 @@
 # Checkpointing: design
 
-Status: step 1 of the plan is implemented: the format, `Engine.checkpoint` and `Engine.restore`, header matching, the supported value types, and state for ingest and for tumbling and hopping aggregates. Joins and `SESSION` windows are not yet: a query that uses one makes `checkpoint` fail with C305.
+Status: step 1 of the plan is implemented: the format, `Engine.checkpoint` and `Engine.restore`, header matching, the supported value types, and state for ingest and for tumbling, hopping and session aggregates. Temporal joins are not yet: a query that uses one makes `checkpoint` fail with C305.
 
 A checkpoint saves the state of every running query to a stream the caller provides, so that a restarted process can continue from that point instead of from the beginning of time.
 
@@ -56,7 +56,7 @@ Proposed codes, in a new `C3xx` family, documented in `docs/language.md` next to
 | C302 | The data is not a checkpoint, is corrupt (checksum), or has an unsupported format version. |
 | C303 | A value cannot be saved: an `OBJECT` column holds a class outside the supported set. The message names the column and the class. |
 | C304 | `restore` was called on an engine that already received data or already restored. |
-| C305 | A query uses an operator that cannot be checkpointed yet (a join or a `SESSION` window). This code goes away when the last of them is supported. |
+| C305 | A query uses an operator that cannot be checkpointed yet (a join). This code goes away when it is supported. |
 
 ## What is saved
 
@@ -168,7 +168,7 @@ As with other tests in this project, each rule is checked by temporarily breakin
 ## Plan
 
 1. **Done.** Format, `CheckpointException`, the `Engine` API, header matching, the supported value types, and state for ingest and for the tumbling and hopping aggregates (they share an implementation), with the equivalence test.
-2. Session aggregate.
+2. **Done.** Session aggregate.
 3. Temporal join and union.
 4. Pause-time benchmark. The user guide section and the error codes in the language reference were written with step 1.
 

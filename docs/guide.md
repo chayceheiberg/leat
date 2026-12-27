@@ -329,7 +329,7 @@ source.seekTo(position);               // then push from there
   `LocalDateTime`, `UUID`, `BigDecimal`, `BigInteger`, enums and `byte[]`, in any column. A column
   of another class makes `checkpoint` fail with `C303` if a row holding a value of it is waiting
   for reordering. Nested records are flattened into columns, so they are not a problem.
-- **Not yet.** Queries with a join or a `SESSION` window cannot be checkpointed yet (`C305`).
+- **Not yet.** Queries with a join cannot be checkpointed yet (`C305`).
 - **Compatibility.** The format can change between releases before 1.0. Restore a checkpoint with
   the version of Leat that wrote it.
 
