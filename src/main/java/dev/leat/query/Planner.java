@@ -57,7 +57,6 @@ final class Planner {
     static CompiledQuery plan(BoundQuery q, String sql) {
         List<Ingest> inputs = new ArrayList<>();
         List<Stateful> stateful = new ArrayList<>();
-        String unsupported = null;
         List<String> aliases = new ArrayList<>();
         List<String> streams = new ArrayList<>();
         for (BoundQuery.Source source : q.sources()) {
@@ -73,8 +72,8 @@ final class Planner {
             tail = inputs.get(0);
             tailSchema = q.sources().get(0).stream().schema();
         } else {
-            unsupported = "a join";
             TemporalJoin join = join(q);
+            stateful.add(join);
             inputs.get(0).connect(join.left());
             inputs.get(1).connect(join.right());
             tail = join;
@@ -155,7 +154,7 @@ final class Planner {
             names.add(out.name());
             types.add(out.type());
         }
-        return new CompiledQuery(inputs, aliases, streams, tail, outputSchema, names, types, sql, stateful, unsupported);
+        return new CompiledQuery(inputs, aliases, streams, tail, outputSchema, names, types, sql, stateful);
     }
 
     /** Builds the temporal join of a query's two streams. Joined columns are named {@code alias.column}. */

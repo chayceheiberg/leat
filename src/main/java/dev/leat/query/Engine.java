@@ -273,8 +273,7 @@ public final class Engine implements AutoCloseable {
      * time: call this from the thread that feeds it, or pause the feeders.
      *
      * @throws CheckpointException {@code C303} if a value in a query's state is of a class a
-     *     checkpoint cannot hold, or {@code C305} if a query uses a join, which cannot be
-     *     checkpointed yet
+     *     checkpoint cannot hold
      * @throws IOException if writing to {@code out} fails
      * @throws IllegalStateException if the engine is closed
      */

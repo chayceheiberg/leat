@@ -457,7 +457,6 @@ Checkpoint errors come from `Engine.checkpoint` and `Engine.restore` (see sectio
 | `C302` | The data is not a checkpoint, is damaged, or was written in a format this version cannot read. |
 | `C303` | A value cannot be saved because its class is not one a checkpoint supports. The message names the column. |
 | `C304` | The engine already received data or was already restored, so it cannot be restored. |
-| `C305` | A query uses a join, which cannot be checkpointed yet. |
 
 ## 9. Not in v0
 

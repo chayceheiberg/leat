@@ -432,17 +432,14 @@ class CheckpointErrorsTest {
         assertEquals("C304", restoreFails(e, bytes).code());
     }
 
-    // ---- C305: operators that cannot be checkpointed yet
+    // ---- every kind of query can be checkpointed
 
     @Test
-    void aJoinIsRefusedWithItsQuery() {
+    void aJoinCanBeCheckpointed() {
         Engine joined = new Engine().register(def()).register(StreamDef.of("u", Tick.class, TickUnit.MILLISECONDS)
                 .withDefaultTimeColumn("ts"));
-        String join = "SELECT t.sym FROM t JOIN u ON t.sym = u.sym WITHIN 5ms";
-        joined.query(join).onRow(r -> { });
-        CheckpointException j = assertThrows(CheckpointException.class, () -> checkpoint(joined));
-        assertEquals("C305", j.code());
-        assertTrue(j.getMessage().contains(join) && j.getMessage().contains("join"), j.getMessage());
+        joined.query("SELECT t.sym FROM t JOIN u ON t.sym = u.sym WITHIN 5ms").onRow(r -> { });
+        assertDoesNotThrow(() -> checkpoint(joined));
     }
 
     @Test

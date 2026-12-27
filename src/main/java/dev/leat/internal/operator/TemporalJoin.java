@@ -21,10 +21,15 @@ import dev.leat.batch.BitVector;
 import dev.leat.batch.ColumnType;
 import dev.leat.batch.Schema;
 import dev.leat.batch.SchemaException;
+import dev.leat.internal.checkpoint.Rows;
+import dev.leat.internal.checkpoint.Stateful;
 import dev.leat.operator.Emitter;
 import dev.leat.operator.Receiver;
 import dev.leat.time.EventKind;
 import dev.leat.time.Validity;
+import java.io.DataInput;
+import java.io.DataOutput;
+import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -115,7 +120,7 @@ import java.util.Set;
  * source2.connect(join.right());
  * }</pre>
  */
-public final class TemporalJoin extends Emitter {
+public final class TemporalJoin extends Emitter implements Stateful {
 
     private static final int MAX_IDLE_BATCHES = 16;
     private static final int CHUNK_BITS = 8;
@@ -169,6 +174,44 @@ public final class TemporalJoin extends Emitter {
     int stateSize() {
         synchronized (lock) {
             return left.store.size + right.store.size;
+        }
+    }
+
+    @Override
+    public String kind() {
+        return "temporal-join";
+    }
+
+    /**
+     * Saves the last watermark sent and, for each input, its frontier, the rows remembered from it
+     * (oldest first) and the rows still waiting to be released. Rows already filtered out, and
+     * watermark rows, are not saved: a watermark only moved the frontier, which is saved itself.
+     */
+    @Override
+    public void saveState(DataOutput out) throws IOException {
+        synchronized (lock) {
+            out.writeLong(lastWatermark);
+            left.save(out);
+            right.save(out);
+        }
+    }
+
+    @Override
+    public void restoreState(DataInput in) throws IOException {
+        synchronized (lock) {
+            if (!left.isFresh() || !right.isFresh()) {
+                throw new IllegalStateException("the join already holds rows");
+            }
+            lastWatermark = in.readLong();
+            left.restore(in);
+            right.restore(in);
+        }
+    }
+
+    /** Returns the number of rows waiting to be released on both sides, for tests. */
+    int waitingSize() {
+        synchronized (lock) {
+            return left.waiting() + right.waiting();
         }
     }
 
@@ -446,6 +489,92 @@ public final class TemporalJoin extends Emitter {
                 };
             }
             return Arrays.asList(values);
+        }
+
+        /** True if nothing has arrived: a row or a watermark moves the frontier, and rows are kept only after that. */
+        boolean isFresh() {
+            return frontier == Long.MIN_VALUE;
+        }
+
+        void save(DataOutput out) throws IOException {
+            out.writeLong(frontier);
+            out.writeInt(store.size);
+            for (int i = 0; i < store.size; i++) {
+                int slot = store.order.get(i);
+                out.writeLong(store.times[slot]);
+                Rows.write(out, store.chunks.get(slot >>> CHUNK_BITS), slot & (CHUNK_SIZE - 1));
+            }
+            out.writeInt(waiting());
+            if (current != null) {
+                writeWaiting(out, current, cursor);
+            }
+            for (Batch batch : queue) {
+                writeWaiting(out, batch, 0);
+            }
+        }
+
+        /** Returns the number of rows not yet released: live, not watermarks, from the read position on. */
+        int waiting() {
+            int count = current == null ? 0 : countWaiting(current, cursor);
+            for (Batch batch : queue) {
+                count += countWaiting(batch, 0);
+            }
+            return count;
+        }
+
+        private static int countWaiting(Batch batch, int from) {
+            int count = 0;
+            for (int row = from; row < batch.count(); row++) {
+                if (isWaiting(batch, row)) {
+                    count++;
+                }
+            }
+            return count;
+        }
+
+        private static void writeWaiting(DataOutput out, Batch batch, int from) throws IOException {
+            for (int row = from; row < batch.count(); row++) {
+                if (isWaiting(batch, row)) {
+                    out.writeLong(batch.syncTimes()[row]);
+                    Rows.write(out, batch, row);
+                }
+            }
+        }
+
+        private static boolean isWaiting(Batch batch, int row) {
+            return batch.kinds()[row] != WATERMARK && !batch.filtered().get(row);
+        }
+
+        void restore(DataInput in) throws IOException {
+            frontier = in.readLong();
+            int stored = in.readInt();
+            if (stored < 0) {
+                throw new IOException("negative row count " + stored);
+            }
+            Batch row = Batch.create(schema, 1);
+            for (int i = 0; i < stored; i++) {
+                long time = in.readLong();
+                Rows.read(in, row, 0);
+                Object key = keyOf(row, 0);
+                if (key == null) {
+                    throw new IOException("a remembered row has a null key");
+                }
+                store.add(key, row, 0, time);
+            }
+            int pending = in.readInt();
+            if (pending < 0) {
+                throw new IOException("negative row count " + pending);
+            }
+            Batch chunk = null;
+            for (int i = 0; i < pending; i++) {
+                if (chunk == null || chunk.isFull()) {
+                    chunk = Batch.create(schema, Math.min(CHUNK_SIZE, pending - i));
+                    queue.add(chunk);
+                }
+                long time = in.readLong();
+                int at = chunk.add(EventKind.INTERVAL, time, time == Validity.FOREVER ? time : time + 1);
+                Rows.read(in, chunk, at);
+            }
         }
 
         void enqueue(Batch batch) {

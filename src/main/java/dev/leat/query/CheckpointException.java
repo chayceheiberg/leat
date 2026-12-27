@@ -28,7 +28,6 @@ import java.io.IOException;
  *   <li>{@code C303}: a value cannot be saved because its class is not one a checkpoint supports.
  *   <li>{@code C304}: the engine already received data or was already restored, so it cannot be
  *       restored.
- *   <li>{@code C305}: a query uses a join, which cannot be checkpointed yet.
  * </ul>
  */
 public final class CheckpointException extends IOException {
