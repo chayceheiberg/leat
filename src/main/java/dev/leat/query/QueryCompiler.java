@@ -42,6 +42,6 @@ public final class QueryCompiler {
      * @throws QueryException if the query does not fit the catalog or breaks a static rule
      */
     public static CompiledQuery compile(String sql, Catalog catalog) {
-        return Planner.plan(Binder.bind(Sql.parse(sql), catalog));
+        return Planner.plan(Binder.bind(Sql.parse(sql), catalog), sql);
     }
 }

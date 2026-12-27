@@ -17,6 +17,7 @@ package dev.leat.query;
 
 import dev.leat.batch.Schema;
 import dev.leat.ingest.Ingest;
+import dev.leat.internal.checkpoint.Stateful;
 import dev.leat.operator.Emitter;
 import dev.leat.operator.Receiver;
 import java.util.List;
@@ -42,9 +43,12 @@ public final class CompiledQuery {
     private final Schema outputSchema;
     private final List<String> outputNames;
     private final List<SqlType> outputTypes;
+    private final String sql;
+    private final List<Stateful> stateful;
+    private final String unsupported;
 
     CompiledQuery(List<Ingest> inputs, List<String> aliases, List<String> streams, Emitter last, Schema outputSchema,
-            List<String> names, List<SqlType> types) {
+            List<String> names, List<SqlType> types, String sql, List<Stateful> stateful, String unsupported) {
         this.inputs = List.copyOf(inputs);
         this.aliases = List.copyOf(aliases);
         this.streams = List.copyOf(streams);
@@ -52,6 +56,9 @@ public final class CompiledQuery {
         this.outputSchema = outputSchema;
         this.outputNames = List.copyOf(names);
         this.outputTypes = List.copyOf(types);
+        this.sql = sql;
+        this.stateful = List.copyOf(stateful);
+        this.unsupported = unsupported;
         // Until the caller says where results go, fail with a message that says what to do, instead
         // of an operator's "has no downstream receiver".
         last.connect(batch -> {
@@ -103,6 +110,21 @@ public final class CompiledQuery {
     public CompiledQuery lateOutput(String alias, Receiver receiver) {
         input(alias).lateOutput(receiver);
         return this;
+    }
+
+    /** Returns the SQL text the query was compiled from, exactly as given. */
+    String sql() {
+        return sql;
+    }
+
+    /** Returns the stages that hold state, in a fixed order: the inputs, then the operators. */
+    List<Stateful> stateful() {
+        return stateful;
+    }
+
+    /** Returns what in the query cannot be checkpointed yet, or null if all of it can. */
+    String unsupported() {
+        return unsupported;
     }
 
     /** Returns the table aliases of the query's inputs, left first. */

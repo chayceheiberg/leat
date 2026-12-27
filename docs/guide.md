@@ -287,7 +287,56 @@ sorted or a feed that sends its own heartbeats, it can promise time itself with
 The watermark moves to the larger of that and the slack-based one, and rows below it are late. A
 promise of `Long.MAX_VALUE` ends the stream.
 
-## 7. Errors
+## 7. Checkpoints
+
+A checkpoint saves the state of every running query, so that a restarted program can carry on
+where it stopped instead of replaying the stream from the start. Leat does not own the event
+source, so it cannot rewind it: the program records its position in the source together with each
+checkpoint, and replays from that position after a restart.
+
+```java
+// Taking a checkpoint, from the thread that feeds the engine:
+try (OutputStream out = Files.newOutputStream(path)) {
+    engine.checkpoint(out);
+}
+long position = source.position();     // saved by the program, next to the checkpoint
+
+// After a restart: set the engine up exactly as before, then restore before writing any data.
+Engine engine = new Engine().register(trades);
+engine.query(sql).onRow(handler);      // the same queries, in the same order
+try (InputStream in = Files.newInputStream(path)) {
+    engine.restore(in);
+}
+source.seekTo(position);               // then push from there
+```
+
+- **What matches.** The streams (columns, tick unit, default time column, slack, late policy) and
+  the queries must be the same, and each query's SQL text must be identical, down to spacing and
+  keyword case. Anything else is refused with `C301` and the first difference is shown. The batch
+  size may differ.
+- **What a restart gives.** Results delivered before the checkpoint are not delivered again.
+  Results delivered between the checkpoint and the crash come out again when the stream is
+  replayed, so delivery is at least once. Results are deterministic, so a consumer can discard
+  repeats.
+- **No concurrent feeding.** A checkpoint contains everything written before the call. The position
+  recorded next to it is exact only if nothing is written at the same time, so call
+  `checkpoint` from the feeding thread or pause the feeders.
+- **Cost.** Writes are paused while the state is copied into memory, not while it is written to the
+  stream. The pause grows with the number of open windows times keys.
+- **Not encrypted.** A checkpoint holds the query text and the event values and keys in the state.
+  Protect it like the data it summarises.
+- **What can be saved.** Text, numbers and booleans, `Instant`, `Duration`, `LocalDate`,
+  `LocalDateTime`, `UUID`, `BigDecimal`, `BigInteger`, enums and `byte[]`, in any column. A column
+  of another class makes `checkpoint` fail with `C303` if a row holding a value of it is waiting
+  for reordering. Nested records are flattened into columns, so they are not a problem.
+- **Not yet.** Queries with a join or a `SESSION` window cannot be checkpointed yet (`C305`).
+- **Compatibility.** The format can change between releases before 1.0. Restore a checkpoint with
+  the version of Leat that wrote it.
+
+The codes are in section 8 of [language.md](language.md). The design is in
+[checkpointing.md](checkpointing.md).
+
+## 8. Errors
 
 | Exception | When |
 |---|---|
@@ -295,11 +344,12 @@ promise of `Long.MAX_VALUE` ends the stream.
 | `QueryException` | The query does not fit the registered streams or breaks a static rule (unknown column, mixed grouping, bad types, no event-time column, ...). Has a code such as `E106`. |
 | `QueryRuntimeException` | A runtime error while processing, such as dividing by zero (`R201`). |
 | `SchemaException` | A batch or setter does not match the schema. |
+| `CheckpointException` | A checkpoint could not be written or restored. Has a code, `C301` to `C305`. It is an `IOException`. |
 | `IllegalStateException` | Using something after it was closed, or a `SIDE_OUTPUT` stream with no late output. |
 
 The code table is in section 8 of [language.md](language.md).
 
-## 8. Current limits
+## 9. Current limits
 
 - A windowed query needs a window: `GROUP BY symbol` alone is rejected.
 - Joins are inner, between two streams, on equality of keys with identical column types, plus a

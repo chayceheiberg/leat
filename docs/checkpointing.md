@@ -1,6 +1,6 @@
 # Checkpointing: design
 
-Status: proposal. Nothing here is implemented.
+Status: step 1 of the plan is implemented: the format, `Engine.checkpoint` and `Engine.restore`, header matching, the supported value types, and state for ingest and for tumbling and hopping aggregates. Joins and `SESSION` windows are not yet: a query that uses one makes `checkpoint` fail with C305.
 
 A checkpoint saves the state of every running query to a stream the caller provides, so that a restarted process can continue from that point instead of from the beginning of time.
 
@@ -56,6 +56,7 @@ Proposed codes, in a new `C3xx` family, documented in `docs/language.md` next to
 | C302 | The data is not a checkpoint, is corrupt (checksum), or has an unsupported format version. |
 | C303 | A value cannot be saved: an `OBJECT` column holds a class outside the supported set. The message names the column and the class. |
 | C304 | `restore` was called on an engine that already received data or already restored. |
+| C305 | A query uses an operator that cannot be checkpointed yet (a join or a `SESSION` window). This code goes away when the last of them is supported. |
 
 ## What is saved
 
@@ -74,9 +75,9 @@ Order matters in two places. Groups within a window are emitted in insertion ord
 
 ### Checking the match
 
-The checkpoint begins with a header that records, for each registered stream, the name, schema, tick unit, default time column and the ingest settings that affect results (slack and late policy), and for each query, in order, the SQL text exactly as given to `engine.query`. On restore every item is compared.
+The checkpoint begins with a header that records, for each registered stream, the name, schema, tick unit, default time column and the ingest settings that affect results (slack and late policy), and for each query, in order, the SQL text exactly as given to `engine.query`. On restore every item is compared. The first difference raises C301 with both values in the message, for example the two SQL strings.
 
-Batch size is not recorded or compared. It only decides how rows are grouped for processing and never changes results, so a restored engine may use a different batch size, for example one tuned after the benchmarks in [benchmarks.md](benchmarks.md). The first difference raises C301 with both values in the message, for example the two SQL strings.
+Batch size is not recorded or compared. It only decides how rows are grouped for processing and never changes results, so a restored engine may use a different batch size, for example one tuned after the benchmarks in [benchmarks.md](benchmarks.md).
 
 Comparing the SQL text and not a hash lets the error say what changed. Whitespace and keyword case count as changes. That is deliberate: it is the simplest rule to explain, and it errs on the side of refusing.
 
@@ -137,7 +138,7 @@ Two things sit outside it:
 
 For the recorded source position to be exact, there must be no concurrent feeding. Either call `checkpoint` from the thread that feeds the engine, or pause the feeders around the call. This is documented as a requirement. Making it exact under concurrency would need a snapshot of writer buffers or sequence numbers per writer. That is possible later and is not part of the first version.
 
-**Cost:** writers block for as long as the state takes to write. State size is roughly open windows times keys, so a query with 100,000 open groups may pause for a noticeable time. The benchmark harness (`docs/benchmarks.md`) will get a case that measures the pause at 1,000 and 100,000 keys, so the cost is known before it is promised.
+**Cost:** writers block while the state is copied. The whole checkpoint is built in memory under the engine lock and written to the caller's stream afterwards, so a slow disk or network does not hold the engine up. State size is roughly open windows times keys, so a query with 100,000 open groups may pause for a noticeable time. The benchmark harness (`docs/benchmarks.md`) will get a case that measures the pause at 1,000 and 100,000 keys, so the cost is known before it is promised.
 
 ## Restore
 
@@ -166,10 +167,10 @@ As with other tests in this project, each rule is checked by temporarily breakin
 
 ## Plan
 
-1. Format, `CheckpointException`, the `Engine` API, header matching, and state for ingest and the tumbling aggregate, with the equivalence test.
-2. Hopping and session aggregates.
+1. **Done.** Format, `CheckpointException`, the `Engine` API, header matching, the supported value types, and state for ingest and for the tumbling and hopping aggregates (they share an implementation), with the equivalence test.
+2. Session aggregate.
 3. Temporal join and union.
-4. Pause-time benchmark, user guide section and error codes in the language reference.
+4. Pause-time benchmark. The user guide section and the error codes in the language reference were written with step 1.
 
 Each step is its own pull request, and each ends with the build and coverage floor passing.
 

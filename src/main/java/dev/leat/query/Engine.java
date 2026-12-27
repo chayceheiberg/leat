@@ -21,12 +21,16 @@ import dev.leat.ingest.Ingest;
 import dev.leat.ingest.RecordWriter;
 import dev.leat.ingest.RowWriter;
 import dev.leat.operator.Receiver;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -77,11 +81,15 @@ public final class Engine implements AutoCloseable {
     private final Catalog catalog = new Catalog();
     private final Map<String, StreamDef> streams = new HashMap<>();
     private final Map<String, List<Ingest>> readers = new HashMap<>();
-    private final Map<CompiledQuery, Boolean> queries = new IdentityHashMap<>();
+    // In the order the queries were added, which a checkpoint depends on. CompiledQuery has no equals,
+    // so this compares by identity.
+    private final Map<CompiledQuery, Boolean> queries = new LinkedHashMap<>();
     private final List<RowWriter.Control> writers = new CopyOnWriteArrayList<>();
     private final AtomicReference<Throwable> backgroundFailure = new AtomicReference<>();
     private boolean closing;
     private boolean closed;
+    private boolean received;
+    private boolean restored;
     private ScheduledExecutorService timer;
     private volatile Thread timerThread;
 
@@ -156,6 +164,7 @@ public final class Engine implements AutoCloseable {
         if (def == null) {
             throw new IllegalArgumentException("no stream called '" + stream + "'");
         }
+        received = true;
         if (!def.schema().equals(batch.schema())) {
             throw new SchemaException("batch schema " + batch.schema() + " differs from stream '" + stream
                     + "' schema " + def.schema());
@@ -248,6 +257,72 @@ public final class Engine implements AutoCloseable {
         Throwable failure = backgroundFailure.getAndSet(null);
         if (failure != null) {
             throw new IllegalStateException("sending a delayed batch failed", failure);
+        }
+    }
+
+    /**
+     * Writes a checkpoint: the state of every running query, so that an engine set up the same way
+     * can {@link #restore} it and carry on. See {@code docs/checkpointing.md}.
+     *
+     * <p>Rows already written with {@link #rows(String)} or {@link #writer(String, Class)} are sent
+     * first. The engine then pauses pushes only while the state is copied, not while it is written
+     * to {@code out}, which is flushed but not closed.
+     *
+     * <p>A checkpoint holds everything that was pushed before the call. For the position that the
+     * caller records alongside it to be exact, nothing may be written to the engine at the same
+     * time: call this from the thread that feeds it, or pause the feeders.
+     *
+     * @throws CheckpointException {@code C303} if a value in a query's state is of a class a
+     *     checkpoint cannot hold, or {@code C305} if a query uses a join or a {@code SESSION} window,
+     *     which cannot be checkpointed yet
+     * @throws IOException if writing to {@code out} fails
+     * @throws IllegalStateException if the engine is closed
+     */
+    public void checkpoint(OutputStream out) throws IOException {
+        Objects.requireNonNull(out, "out");
+        synchronized (this) {
+            checkOpen();
+        }
+        // Writers first, and without holding this lock, as in close().
+        for (RowWriter.Control writer : writers) {
+            writer.flush();
+        }
+        byte[] bytes;
+        synchronized (this) {
+            checkOpen();
+            bytes = Checkpoints.write(new ArrayList<>(streams.values()), new ArrayList<>(queries.keySet()));
+        }
+        out.write(bytes);
+        out.flush();
+    }
+
+    /**
+     * Loads a checkpoint written by {@link #checkpoint} into this engine. The engine must be set up
+     * exactly as the one that wrote it: the same streams, with the same columns and settings, and
+     * the same queries, added in the same order, with the same SQL text. Attach result callbacks as
+     * usual. Call this before writing any data, then push the events that followed the checkpoint.
+     *
+     * <p>The whole checkpoint is read and checked before the engine is changed, so a checkpoint that
+     * is damaged or does not match leaves the engine as it was.
+     *
+     * @throws CheckpointException {@code C301} if the checkpoint does not match this engine,
+     *     {@code C302} if it is damaged or not a checkpoint, or {@code C304} if this engine already
+     *     received data or was already restored
+     * @throws IOException if reading from {@code in} fails
+     * @throws IllegalStateException if the engine is closed
+     */
+    public void restore(InputStream in) throws IOException {
+        Objects.requireNonNull(in, "in");
+        byte[] data = in.readAllBytes();
+        synchronized (this) {
+            checkOpen();
+            if (received || restored) {
+                throw new CheckpointException("C304", received
+                        ? "this engine already received data, so it cannot be restored"
+                        : "this engine was already restored");
+            }
+            Checkpoints.read(data, new ArrayList<>(streams.values()), new ArrayList<>(queries.keySet()));
+            restored = true;
         }
     }
 

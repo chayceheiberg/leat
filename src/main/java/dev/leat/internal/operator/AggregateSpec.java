@@ -146,6 +146,47 @@ final class AggregateSpec {
         return Arrays.asList(key);
     }
 
+    /** Writes a grouping key. */
+    void writeKey(java.io.DataOutput out, List<Object> key) throws java.io.IOException {
+        // A group key is text, a number or a boolean, which are always supported.
+        for (Object part : key) {
+            dev.leat.internal.checkpoint.Values.write(out, part);
+        }
+    }
+
+    /** Reads a grouping key written by {@link #writeKey}. */
+    List<Object> readKey(java.io.DataInput in) throws java.io.IOException {
+        Object[] key = new Object[keyColumns.length];
+        for (int k = 0; k < key.length; k++) {
+            key[k] = dev.leat.internal.checkpoint.Values.read(in);
+        }
+        return Arrays.asList(key);
+    }
+
+    /** Writes the running totals of one group. */
+    void writeState(java.io.DataOutput out, State state) throws java.io.IOException {
+        // State.count is never read, so it is not saved.
+        for (int i = 0; i < aggs.length; i++) {
+            out.writeLong(state.seen[i]);
+            out.writeLong(state.longs[i]);
+            out.writeLong(Double.doubleToRawLongBits(state.doubles[i]));
+            // Only MIN and MAX of text put an object here, and that is a String.
+            dev.leat.internal.checkpoint.Values.write(out, state.objects[i]);
+        }
+    }
+
+    /** Reads the running totals of one group, written by {@link #writeState}. */
+    State readState(java.io.DataInput in) throws java.io.IOException {
+        State state = newState();
+        for (int i = 0; i < aggs.length; i++) {
+            state.seen[i] = in.readLong();
+            state.longs[i] = in.readLong();
+            state.doubles[i] = Double.longBitsToDouble(in.readLong());
+            state.objects[i] = dev.leat.internal.checkpoint.Values.read(in);
+        }
+        return state;
+    }
+
     State newState() {
         return new State(aggs.length);
     }

@@ -17,6 +17,7 @@ package dev.leat.query;
 
 import dev.leat.batch.Schema;
 import dev.leat.ingest.Ingest;
+import dev.leat.internal.checkpoint.Stateful;
 import dev.leat.internal.operator.AggregateBuilder;
 import dev.leat.operator.Emitter;
 import dev.leat.internal.operator.HoppingAggregate;
@@ -53,8 +54,10 @@ final class Planner {
 
     private Planner() {}
 
-    static CompiledQuery plan(BoundQuery q) {
+    static CompiledQuery plan(BoundQuery q, String sql) {
         List<Ingest> inputs = new ArrayList<>();
+        List<Stateful> stateful = new ArrayList<>();
+        String unsupported = null;
         List<String> aliases = new ArrayList<>();
         List<String> streams = new ArrayList<>();
         for (BoundQuery.Source source : q.sources()) {
@@ -62,6 +65,7 @@ final class Planner {
             inputs.add(new Ingest(def.schema(), source.timeColumn(), def.ingest()));
             aliases.add(source.alias());
             streams.add(def.name());
+            stateful.add(new IngestState(inputs.get(inputs.size() - 1)));
         }
         Emitter tail;
         Schema tailSchema;
@@ -69,6 +73,7 @@ final class Planner {
             tail = inputs.get(0);
             tailSchema = q.sources().get(0).stream().schema();
         } else {
+            unsupported = "a join";
             TemporalJoin join = join(q);
             inputs.get(0).connect(join.left());
             inputs.get(1).connect(join.right());
@@ -107,15 +112,18 @@ final class Planner {
                     TumblingAggregate op = configure(TumblingAggregate.from(tailSchema).size(q.size()), q).build();
                     aggregate = op;
                     aggregateSchema = op.outputSchema();
+                    stateful.add(op);
                 }
                 case HOP -> {
                     HoppingAggregate op =
                             configure(HoppingAggregate.from(tailSchema).size(q.size()).slide(q.slide()), q).build();
                     aggregate = op;
                     aggregateSchema = op.outputSchema();
+                    stateful.add(op);
                 }
                 case SESSION -> {
                     SessionAggregate op = configure(SessionAggregate.from(tailSchema).gap(q.size()), q).build();
+                    unsupported = "a SESSION window";
                     aggregate = op;
                     aggregateSchema = op.outputSchema();
                 }
@@ -147,7 +155,7 @@ final class Planner {
             names.add(out.name());
             types.add(out.type());
         }
-        return new CompiledQuery(inputs, aliases, streams, tail, outputSchema, names, types);
+        return new CompiledQuery(inputs, aliases, streams, tail, outputSchema, names, types, sql, stateful, unsupported);
     }
 
     /** Builds the temporal join of a query's two streams. Joined columns are named {@code alias.column}. */
