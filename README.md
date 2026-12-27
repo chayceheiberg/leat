@@ -10,6 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/chayceheiberg/leat/actions/workflows/ci.yml"><img src="https://github.com/chayceheiberg/leat/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <img src="https://raw.githubusercontent.com/chayceheiberg/leat/badges/coverage.svg" alt="Line coverage">
   <img src="https://img.shields.io/badge/Java-21%2B-blue" alt="Java 21+">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-green" alt="Apache 2.0"></a>
 </p>

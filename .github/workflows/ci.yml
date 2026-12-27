@@ -36,9 +36,58 @@ jobs:
         run: ./gradlew build --console=plain
         shell: bash
 
+      - name: Keep the coverage report for the badge
+        if: github.event_name == 'push' && matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-report
+          path: build/reports/jacoco/test/jacocoTestReport.xml
+
       - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: test-reports-${{ matrix.os }}
           path: build/reports/tests/
+
+  # Runs only after a push to main. It is a separate job so that the write permission is never
+  # available to pull request builds. The badge lives on its own branch, so main is untouched.
+  coverage-badge:
+    name: coverage badge
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: coverage-report
+          path: report
+
+      - name: Publish the badge to the badges branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          url="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          dir="$RUNNER_TEMP/badges"
+          if git ls-remote --exit-code --heads "$url" badges > /dev/null; then
+            git clone --quiet --depth 1 --branch badges "$url" "$dir"
+          else
+            git init --quiet --initial-branch badges "$dir"
+            git -C "$dir" remote add origin "$url"
+          fi
+          python3 .github/scripts/coverage_badge.py report/jacocoTestReport.xml "$dir/coverage.svg"
+          cd "$dir"
+          git add coverage.svg
+          if git diff --cached --quiet; then
+            echo "Coverage unchanged."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --quiet -m "Update coverage badge"
+          git push --quiet origin badges
