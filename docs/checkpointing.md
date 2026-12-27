@@ -136,7 +136,7 @@ Two things sit outside it:
 
 For the recorded source position to be exact, there must be no concurrent feeding. Either call `checkpoint` from the thread that feeds the engine, or pause the feeders around the call. This is documented as a requirement. Making it exact under concurrency would need a snapshot of writer buffers or sequence numbers per writer. That is possible later and is not part of the first version.
 
-**Cost:** writers block while the state is copied. The whole checkpoint is built in memory under the engine lock and written to the caller's stream afterwards, so a slow disk or network does not hold the engine up. State size is roughly open windows times keys, so a query with 100,000 open groups may pause for a noticeable time. The benchmark harness (`docs/benchmarks.md`) will get a case that measures the pause at 1,000 and 100,000 keys, so the cost is known before it is promised.
+**Cost:** writers block while the state is copied. The whole checkpoint is built in memory under the engine lock and written to the caller's stream afterwards, so a slow disk or network does not hold the engine up. State size is roughly open windows times keys, so a query with 100,000 open groups may pause for a noticeable time. The benchmark harness measures the pause (see [benchmarks.md](benchmarks.md)): about 1 ms at 1,000 open groups and 40 to 50 ms at 100,000, growing in proportion to the state.
 
 ## Restore
 
@@ -168,7 +168,7 @@ As with other tests in this project, each rule is checked by temporarily breakin
 1. **Done.** Format, `CheckpointException`, the `Engine` API, header matching, the supported value types, and state for ingest and for the tumbling and hopping aggregates (they share an implementation), with the equivalence test.
 2. **Done.** Session aggregate.
 3. **Done.** Temporal join. The `Union` operator is not part of any query, so it has no state to save; it would get state if a query ever used it.
-4. Pause-time benchmark. The user guide section and the error codes in the language reference were written with step 1.
+4. **Done.** Pause-time benchmark (`./gradlew benchmarkCheckpoint`). The user guide section and the error codes in the language reference were written with step 1.
 
 Each step is its own pull request, and each ends with the build and coverage floor passing.
 

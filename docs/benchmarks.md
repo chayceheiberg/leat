@@ -76,6 +76,27 @@ The same filter and 1,000-key tumbling queries, swept across batch sizes (`Inges
 
 The default batch size is 1,024. These results suggest a value in the 64 to 256 range would be faster on this machine. The default has not been changed pending checks on other hardware.
 
+## Checkpoint pause
+
+How long `Engine.checkpoint` takes, and how large the result is, with state held for different numbers of keys. The engine is fed until every key has an open window, session or stored row, then checkpointed 15 times after 5 warm-ups. Checkpointing does not change the state, so every repeat does the same work.
+
+The checkpoint is built in memory while the engine is locked, then written. These runs send the output nowhere, so the time shown is the time the engine is paused. Writing the bytes to a disk or a network happens after the engine is running again and is not included.
+
+| Case | Checkpoint size | Pause, median | Pause, slowest | Restore | Bytes per key |
+|---|---:|---:|---:|---:|---:|
+| `TUMBLE(1h)`, 1,000 keys | 0.1 MB | 0.8 ms | 0.9 ms | 1.2 ms | 90 |
+| `TUMBLE(1h)`, 100,000 keys | 9.2 MB | 39 ms | 60 ms | 50 ms | 92 |
+| `SESSION(1h)`, 1,000 keys | 0.1 MB | 0.5 ms | 0.7 ms | 0.8 ms | 89 |
+| `SESSION(1h)`, 100,000 keys | 9.1 MB | 53 ms | 62 ms | 46 ms | 91 |
+| `TUMBLE(1h)`, 1,000 keys, 5 s slack (about 5,000 rows waiting) | 0.3 MB | 4.2 ms | 6.3 ms | 2.6 ms | 310 |
+| Join `WITHIN 60s`, 1,000 keys (about 120,000 rows remembered) | 4.8 MB | 21 ms | 26 ms | 44 ms | |
+| Join `WITHIN 60s`, 100,000 keys (about 120,000 rows remembered) | 5.0 MB | 26 ms | 32 ms | 48 ms | |
+
+- **The pause grows with the amount of state, not with throughput.** About 90 bytes and 0.4 to 0.5 microseconds of pause per open group. 100,000 open groups pause the engine for roughly 40 to 50 ms, and 1,000 groups for about 1 ms.
+- **Rows cost more than groups.** A join's pause follows the number of rows it remembers, not the number of keys: both join cases hold the same rows and pause for a similar time. About 40 bytes per row here.
+- **Restore takes about as long as the pause.** It reads and rebuilds the same state.
+- **Not measured:** the effect on events that arrive while a checkpoint is being taken (they wait for it), writing to a real file or network, and larger state. At the observed rate, 10 million open groups would pause for several seconds and need about 1 GB of memory for the checkpoint, since it is built in memory first.
+
 ## Not measured
 
 - Multiple threads or multiple concurrent queries.
@@ -93,6 +114,7 @@ The harness lives in `src/benchmark/` and is not part of the published library o
 ./gradlew benchmark -Pbench=tumble  # only cases whose name contains "tumble"
 ./gradlew benchmark -Pseconds=5 -Pruns=2   # quicker, noisier
 ./gradlew benchmark -Psweep=false   # skip the batch-size sweep
+./gradlew benchmarkCheckpoint       # checkpoint pause and size, a few minutes
 ```
 
 Close other heavy programs first, and compare runs only on the same machine.
