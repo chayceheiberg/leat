@@ -113,12 +113,22 @@ The supported set is fixed and each type has one encoding that does not change w
 - `UUID`, `BigDecimal`, `BigInteger`
 - enums, saved by constant name, so restoring a name that no longer exists fails with C301
 - `byte[]`
+- records, including records nested in records (see below)
 
 A restored value must be `equals` and `hashCode`-equal to the original, because group keys and join keys depend on it. Every type above satisfies that.
 
-Any other class raises C303. There are no caller-supplied codecs, now or planned: a checkpoint only holds types whose encoding Leat defines and tests. A stream with a column of another class cannot be checkpointed, and the fix is to convert the value to one of the types above when the event is written, or, for a nested record, to move its fields into the stream's own record so they become columns. The C303 message says this. New types may be added to the set in later versions.
+Any other class raises C303. There are no caller-supplied codecs, now or planned: a checkpoint only holds types whose encoding Leat defines and tests. A stream with a column of another class cannot be checkpointed, and the fix is to convert the value to one of the types above when the event is written. The C303 message says this. New types may be added to the set in later versions.
 
-**Records as values.** A record in an `OBJECT` column is not supported by the first implementation, but support follows directly in step 2 of the plan, so the format reserves for it. The planned encoding writes a record as its components in order, recursively, where every leaf is a type from the list above, and rebuilds it on restore. A record's `equals` and `hashCode` come from its components, so restored values compare equal. The record class is the one the stream's schema already names, so a restore into an engine with a different class fails the ordinary schema match (C301). Things to settle in that step: reading private records and records in modules that do not open to Leat, and whether a record may hold a `null` component (it may, as a null tag). Classes that are not records stay unsupported.
+**Records as values.** A record in an `OBJECT` column is written as its components in order, recursively, where every leaf is one of the other supported types or another record, and it is rebuilt on restore. A record's `equals` and `hashCode` come from its components, so restored values compare equal.
+
+- **Class matching:** the record class is the one the stream's schema already names, so a restore into an engine with a different class fails the ordinary schema match (C301). Nested record classes are found from the components of that class, and their names and component types are written into the header and compared too, so a changed nested record is also C301.
+- **Null components:** allowed, written as a null tag. A record value that is itself null is also allowed.
+- **Unsupported components:** a component of an unsupported class makes the whole value unsupported, and C303 names the path, for example `Trade.venue.address`.
+- **Access:** reading private records, and records in modules that do not open to Leat, needs the same reflective access `Schema.of` already uses. The failure for a record Leat cannot read is a clear C303, not an `IllegalAccessException`.
+- **Depth:** nesting is followed to any depth, and a record that refers to itself (directly or through another record) cannot be written and is rejected with C303 at checkpoint time.
+- **Not flattened:** the record stays one opaque value in SQL, as today. This changes how it is saved, not how queries see it.
+
+Classes that are not records stay unsupported.
 
 ## The cut: getting a consistent snapshot
 
@@ -156,6 +166,7 @@ Variants:
 - Random split points, including the first and last event and points right on a window boundary.
 - Every operator: filter, tumble, hop, session, join, union, disorder with slack, late rows with each policy, nullable columns, null group keys.
 - Several checkpoints in a row, and a checkpoint of a restored engine.
+- Records: flat and nested records, records with null components, a null record, a record in a group key and in a join key, a changed nested record class (C301), an unsupported component with its path in the message (C303), and a self-referencing record (C303).
 - Mismatch cases for each C301 difference, corrupt bytes and truncation for C302, an unsupported value for C303, and a non-fresh engine for C304.
 - Corrupt input leaves the engine usable and unchanged.
 - A feeding thread and the `maxDelay` timer running during checkpoint, with the feeders paused as required, to check for deadlocks.
@@ -164,11 +175,10 @@ As with other tests in this project, each rule is checked by temporarily breakin
 
 ## Plan
 
-1. Format, `CheckpointException`, the `Engine` API, header matching, and state for ingest and the tumbling aggregate, with the equivalence test.
-2. Records as `OBJECT` values, including records nested in records, with the equivalence test run over streams that carry them.
-3. Hopping and session aggregates.
-4. Temporal join and union.
-5. Pause-time benchmark, user guide section and error codes in the language reference.
+1. Format, `CheckpointException`, the `Engine` API, header matching, the supported value types including records and nested records, and state for ingest and the tumbling aggregate, with the equivalence test run over streams that carry records.
+2. Hopping and session aggregates.
+3. Temporal join and union.
+4. Pause-time benchmark, user guide section and error codes in the language reference.
 
 Each step is its own pull request, and each ends with the build and coverage floor passing.
 
