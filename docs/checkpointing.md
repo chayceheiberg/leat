@@ -46,7 +46,7 @@ public void restore(InputStream in) throws IOException;
 
 - `checkpoint` writes everything and returns. It does not close the stream.
 - `restore` must be called on an engine whose streams are registered and whose queries are added, in the same order as when the checkpoint was taken, and before any data is pushed. Result and late-row callbacks are attached by the caller as usual and are not part of the checkpoint.
-- Both throw `CheckpointException`, a new checked-by-`IOException`-style failure with a stable `code()` like the existing exceptions.
+- Both throw `CheckpointException`, a new exception that extends `IOException` and carries a stable `code()`, like the existing exceptions.
 
 Proposed codes, in a new `C3xx` family, documented in `docs/language.md` next to the others:
 
