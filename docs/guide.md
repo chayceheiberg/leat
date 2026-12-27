@@ -328,8 +328,7 @@ source.seekTo(position);               // then push from there
 - **What can be saved.** Text, numbers and booleans, `Instant`, `Duration`, `LocalDate`,
   `LocalDateTime`, `UUID`, `BigDecimal`, `BigInteger`, enums and `byte[]`, in any column. A column
   of another class makes `checkpoint` fail with `C303` if a row holding a value of it is waiting
-  for reordering. Nested records are flattened into columns, so they are not a problem.
-- **Not yet.** Queries with a join cannot be checkpointed yet (`C305`).
+  for reordering or held by a join. Nested records are flattened into columns, so they are not a problem.
 - **Compatibility.** The format can change between releases before 1.0. Restore a checkpoint with
   the version of Leat that wrote it.
 
@@ -344,7 +343,7 @@ The codes are in section 8 of [language.md](language.md). The design is in
 | `QueryException` | The query does not fit the registered streams or breaks a static rule (unknown column, mixed grouping, bad types, no event-time column, ...). Has a code such as `E106`. |
 | `QueryRuntimeException` | A runtime error while processing, such as dividing by zero (`R201`). |
 | `SchemaException` | A batch or setter does not match the schema. |
-| `CheckpointException` | A checkpoint could not be written or restored. Has a code, `C301` to `C305`. It is an `IOException`. |
+| `CheckpointException` | A checkpoint could not be written or restored. Has a code, `C301` to `C304`. It is an `IOException`. |
 | `IllegalStateException` | Using something after it was closed, or a `SIDE_OUTPUT` stream with no late output. |
 
 The code table is in section 8 of [language.md](language.md).

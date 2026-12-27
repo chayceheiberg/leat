@@ -54,12 +54,6 @@ final class Checkpoints {
 
     /** Returns a checkpoint of {@code queries}, taken against {@code streams}. */
     static byte[] write(List<StreamDef> streams, List<CompiledQuery> queries) throws CheckpointException {
-        for (CompiledQuery query : queries) {
-            if (query.unsupported() != null) {
-                throw new CheckpointException("C305", "query '" + query.sql() + "' uses " + query.unsupported()
-                        + ", which cannot be checkpointed yet");
-            }
-        }
         CompiledQuery current = null;
         try {
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
