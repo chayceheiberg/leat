@@ -20,6 +20,7 @@ import dev.leat.batch.Schema;
 import dev.leat.operator.Operator;
 import dev.leat.time.EventKind;
 import dev.leat.time.Validity;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -60,6 +61,14 @@ public final class SessionAggregate extends Operator {
 
     /** One session of one key. {@code seq} breaks ties so sessions have a stable order. */
     private static final class Session {
+        /**
+         * The order sessions are emitted in: by start, and by creation for sessions that start at the
+         * same time. Creation follows the order rows arrive in, so this order does not depend on how
+         * rows are split into batches.
+         */
+        static final Comparator<Session> EMIT_ORDER = (a, b) ->
+                a.start != b.start ? Long.compare(a.start, b.start) : Long.compare(a.seq, b.seq);
+
         final List<Object> key;
         final long seq;
         final long start;
@@ -86,11 +95,9 @@ public final class SessionAggregate extends Operator {
         long eb = b.last + gap();
         return ea != eb ? Long.compare(ea, eb) : Long.compare(a.seq, b.seq);
     });
-    private final TreeSet<Session> byStart = new TreeSet<>((a, b) ->
-            a.start != b.start ? Long.compare(a.start, b.start) : Long.compare(a.seq, b.seq));
-    // Sessions that can no longer grow but have not been emitted yet, earliest start first.
-    private final PriorityQueue<Session> closed = new PriorityQueue<>((a, b) ->
-            a.start != b.start ? Long.compare(a.start, b.start) : Long.compare(a.seq, b.seq));
+    private final TreeSet<Session> byStart = new TreeSet<>(Session.EMIT_ORDER);
+    // Sessions that can no longer grow but have not been emitted yet, in the order they go out.
+    private final PriorityQueue<Session> closed = new PriorityQueue<>(Session.EMIT_ORDER);
     private long nextSeq;
     private long inputWatermark = Long.MIN_VALUE;
     private long outputWatermark = Long.MIN_VALUE;
@@ -182,12 +189,14 @@ public final class SessionAggregate extends Operator {
             openByKey.remove(s.key);
             closed.add(s);
         }
-        // A closed session goes out once the watermark has reached its end, and only when no
-        // earlier-starting session could still come after it: none open, none waiting ahead of it.
+        // A closed session goes out once the watermark has reached its end, and only when no session
+        // that comes before it in the emit order is still open. Waiting for one that starts at the same
+        // time as well, not only for an earlier start, keeps the order of such sessions the same
+        // however the rows were batched.
         while (!closed.isEmpty()) {
             Session s = closed.peek();
             boolean complete = end || s.last + gap <= watermark;
-            boolean earliest = byStart.isEmpty() || s.start <= byStart.first().start;
+            boolean earliest = byStart.isEmpty() || Session.EMIT_ORDER.compare(s, byStart.first()) < 0;
             if (!complete || !earliest) {
                 break;
             }
