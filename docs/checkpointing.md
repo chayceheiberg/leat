@@ -78,6 +78,12 @@ The checkpoint begins with a header that records, for each registered stream, th
 
 Comparing the SQL text and not a hash lets the error say what changed. Whitespace and keyword case count as changes. That is deliberate: it is the simplest rule to explain, and it errs on the side of refusing.
 
+`Engine.query` does not keep the SQL string today, so the first step adds that: each compiled query holds the text it was built from.
+
+**Alternative considered: compare the parsed form.** Leat has a `SqlFormatter` that prints a parsed query in a canonical layout. Saving and comparing that text would ignore whitespace and keyword case while still catching any change in meaning, so reformatting a query in source code would not invalidate a checkpoint. It is a small change, and it can be adopted later without changing the rest of the design, because only the header text would differ. It is not the first-version rule because it is harder to state ("the same query, ignoring layout") and the point at which two queries count as equal would have to be tested and documented.
+
+**Query text is stored in the file.** A literal in a query, such as a customer ID in a `WHERE`, is written to the checkpoint along with the state, and the state itself holds event values and group keys. A checkpoint should be protected like the data it summarises. Leat does not encrypt it. The user guide section will say so.
+
 ## Format
 
 A single binary stream, written with `DataOutputStream`:
