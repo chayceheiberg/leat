@@ -435,18 +435,20 @@ class CheckpointErrorsTest {
     // ---- C305: operators that cannot be checkpointed yet
 
     @Test
-    void aSessionWindowAndAJoinAreRefusedWithTheirQuery() {
-        String session = "SELECT sym, COUNT(*) AS n FROM t GROUP BY sym, SESSION(5ms)";
-        CheckpointException s = assertThrows(CheckpointException.class, () -> checkpoint(engine(def(), SUM, session)));
-        assertEquals("C305", s.code());
-        assertTrue(s.getMessage().contains(session) && s.getMessage().contains("SESSION"), s.getMessage());
+    void aJoinIsRefusedWithItsQuery() {
         Engine joined = new Engine().register(def()).register(StreamDef.of("u", Tick.class, TickUnit.MILLISECONDS)
                 .withDefaultTimeColumn("ts"));
         String join = "SELECT t.sym FROM t JOIN u ON t.sym = u.sym WITHIN 5ms";
         joined.query(join).onRow(r -> { });
         CheckpointException j = assertThrows(CheckpointException.class, () -> checkpoint(joined));
         assertEquals("C305", j.code());
-        assertTrue(j.getMessage().contains("join"), j.getMessage());
+        assertTrue(j.getMessage().contains(join) && j.getMessage().contains("join"), j.getMessage());
+    }
+
+    @Test
+    void aSessionWindowCanBeCheckpointed() throws IOException {
+        String session = "SELECT sym, COUNT(*) AS n FROM t GROUP BY sym, SESSION(5ms)";
+        assertDoesNotThrow(() -> checkpoint(engine(def(), SUM, session)));
     }
 
     // ---- how the engine and the streams are treated

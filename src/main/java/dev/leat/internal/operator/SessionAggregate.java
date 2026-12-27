@@ -17,9 +17,14 @@ package dev.leat.internal.operator;
 
 import dev.leat.batch.Batch;
 import dev.leat.batch.Schema;
+import dev.leat.internal.checkpoint.Stateful;
 import dev.leat.operator.Operator;
 import dev.leat.time.EventKind;
 import dev.leat.time.Validity;
+import java.io.DataInput;
+import java.io.DataOutput;
+import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -57,7 +62,7 @@ import java.util.TreeSet;
  * SessionAggregate agg = SessionAggregate.from(trades).gap(5).groupBy("symbol").count("n").build();
  * }</pre>
  */
-public final class SessionAggregate extends Operator {
+public final class SessionAggregate extends Operator implements Stateful {
 
     /** One session of one key. {@code seq} breaks ties so sessions have a stable order. */
     private static final class Session {
@@ -115,6 +120,70 @@ public final class SessionAggregate extends Operator {
     /** Starts building a session aggregate over batches with the given input schema. */
     public static Builder from(Schema inputSchema) {
         return new Builder(inputSchema);
+    }
+
+    @Override
+    public String kind() {
+        return "session-aggregate";
+    }
+
+    @Override
+    public void saveState(DataOutput out) throws IOException {
+        out.writeLong(nextSeq);
+        out.writeLong(inputWatermark);
+        out.writeLong(outputWatermark);
+        // Sessions are written in the order they were created, so the same state always gives the
+        // same bytes. The sets and queues are rebuilt on restore, and their order does not depend on
+        // the order sessions are added in, because the sequence number breaks every tie.
+        writeSessions(out, openByKey.values());
+        writeSessions(out, closed);
+    }
+
+    private void writeSessions(DataOutput out, java.util.Collection<Session> sessions) throws IOException {
+        List<Session> ordered = new ArrayList<>(sessions);
+        ordered.sort(Comparator.comparingLong(s -> s.seq));
+        out.writeInt(ordered.size());
+        for (Session s : ordered) {
+            out.writeLong(s.seq);
+            out.writeLong(s.start);
+            out.writeLong(s.last);
+            spec.writeKey(out, s.key);
+            spec.writeState(out, s.state);
+        }
+    }
+
+    @Override
+    public void restoreState(DataInput in) throws IOException {
+        if (nextSeq != 0 || !openByKey.isEmpty() || !closed.isEmpty()) {
+            throw new IllegalStateException("the aggregate already holds sessions");
+        }
+        nextSeq = in.readLong();
+        inputWatermark = in.readLong();
+        outputWatermark = in.readLong();
+        for (Session s : readSessions(in)) {
+            openByKey.put(s.key, s);
+            byEnd.add(s);
+            byStart.add(s);
+        }
+        closed.addAll(readSessions(in));
+    }
+
+    private List<Session> readSessions(DataInput in) throws IOException {
+        int count = in.readInt();
+        if (count < 0) {
+            throw new IOException("negative session count " + count);
+        }
+        List<Session> sessions = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            long seq = in.readLong();
+            long start = in.readLong();
+            long last = in.readLong();
+            List<Object> key = spec.readKey(in);
+            Session s = new Session(key, seq, start, spec.readState(in));
+            s.last = last;
+            sessions.add(s);
+        }
+        return sessions;
     }
 
     /** Returns the schema of the batches this operator produces. */

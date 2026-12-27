@@ -123,7 +123,7 @@ final class Planner {
                 }
                 case SESSION -> {
                     SessionAggregate op = configure(SessionAggregate.from(tailSchema).gap(q.size()), q).build();
-                    unsupported = "a SESSION window";
+                    stateful.add(op);
                     aggregate = op;
                     aggregateSchema = op.outputSchema();
                 }
