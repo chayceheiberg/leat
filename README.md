@@ -139,11 +139,11 @@ Mistakes are reported with a code, a line and a column:
 E103 at line 1, column 39: GROUP BY needs a window (TUMBLE, HOP or SESSION); an aggregate over an unbounded stream is not allowed
 ```
 
-## Carrying on after a restart
+## Checkpoints: save and restore state
 
 A checkpoint saves everything the queries are holding: windows still open, sessions in progress,
 rows a join remembers, and events waiting to be put in order. After a restart, set up the same
-streams and queries, restore, and carry on.
+streams and queries, restore, and continue.
 
 ```java
 // Whenever convenient: save the state of every query.
@@ -158,9 +158,9 @@ try (InputStream in = Files.newInputStream(file)) {
 ```
 
 The program keeps its own position in the source (an offset, say) next to the checkpoint and
-resumes from there. Results then match a run that was never interrupted. On the benchmark machine
-a checkpoint pauses the engine for about 1 ms with 1,000 open groups and 40 to 50 ms with 100,000.
-The [guide](docs/guide.md) covers what must match and what is guaranteed.
+resumes from there. Results then match a run that was never interrupted. The [guide](docs/guide.md)
+covers what must match and what is guaranteed, and the [benchmarks](docs/benchmarks.md) show how
+long a checkpoint pauses the engine.
 
 ## How it behaves
 
@@ -179,7 +179,29 @@ The [guide](docs/guide.md) covers what must match and what is guaranteed.
 
 ## Getting started
 
-Leat needs **JDK 21 or newer**. It is not on Maven Central yet, so for now the jar is built from source:
+Leat needs **JDK 21 or newer** and has no dependencies of its own. It is on Maven Central.
+
+Gradle:
+
+```kotlin
+dependencies {
+    implementation("io.github.chayceheiberg:leat:0.1.0")
+}
+```
+
+Maven:
+
+```xml
+<dependency>
+    <groupId>io.github.chayceheiberg</groupId>
+    <artifactId>leat</artifactId>
+    <version>0.1.0</version>
+</dependency>
+```
+
+Then copy the program above into a project and run it.
+
+To build the latest code from source instead:
 
 ```
 git clone https://github.com/chayceheiberg/leat.git
@@ -187,16 +209,7 @@ cd leat
 ./gradlew jar        # on Windows: gradlew.bat jar
 ```
 
-The jar is `build/libs/leat-0.1.0-SNAPSHOT.jar` and has no dependencies, so adding it to the
-classpath is all that is needed. In a Gradle project, for example:
-
-```kotlin
-dependencies {
-    implementation(files("libs/leat-0.1.0-SNAPSHOT.jar"))
-}
-```
-
-Then copy the program above into a project and run it.
+The jar is written to `build/libs/`.
 
 ## Learn more
 
