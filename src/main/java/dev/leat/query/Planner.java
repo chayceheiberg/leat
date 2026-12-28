@@ -21,6 +21,7 @@ import dev.leat.internal.checkpoint.Stateful;
 import dev.leat.internal.operator.AggregateBuilder;
 import dev.leat.operator.Emitter;
 import dev.leat.internal.operator.HoppingAggregate;
+import dev.leat.internal.operator.RowErrors;
 import dev.leat.operator.Operator;
 import dev.leat.internal.operator.Select;
 import dev.leat.internal.operator.SessionAggregate;
@@ -30,6 +31,7 @@ import dev.leat.internal.operator.Where;
 import dev.leat.query.BoundQuery.AggCall;
 import dev.leat.query.BoundQuery.Output;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -80,13 +82,17 @@ final class Planner {
             tailSchema = join.schema();
         }
 
+        BadRows badRows = new BadRows();
+        RowErrors errors = badRows.reportedAs(names(tailSchema));
+        Schema inputSchema = tailSchema;
+
         if (q.where() != null) {
             Node predicate = q.where();
-            tail = tail.connect(new Where(predicate::isTrue));
+            tail = tail.connect(new Where(predicate::isTrue, errors));
         }
 
         if (q.windowed()) {
-            Select.Builder pre = Select.from(tailSchema);
+            Select.Builder pre = Select.from(tailSchema).onError(errors);
             int columns = 0;
             for (int k = 0; k < q.keys().size(); k++) {
                 addExpr(pre, "$k" + k, q.keys().get(k));
@@ -131,11 +137,12 @@ final class Planner {
             tail.connect(aggregate);
             tail = aggregate;
             tailSchema = aggregateSchema;
+            errors = badRows.reportedAs(groupNames(q, inputSchema));
         }
 
         Schema outputSchema = tailSchema;
         if (!q.star()) {
-            Select.Builder result = Select.from(tailSchema);
+            Select.Builder result = Select.from(tailSchema).onError(errors);
             for (Output out : q.outputs()) {
                 if (out.node() instanceof Nodes.Col col) {
                     result.column(tailSchema.name(col.index()), out.name());
@@ -154,7 +161,42 @@ final class Planner {
             names.add(out.name());
             types.add(out.type());
         }
-        return new CompiledQuery(inputs, aliases, streams, tail, outputSchema, names, types, sql, stateful);
+        return new CompiledQuery(inputs, aliases, streams, tail, outputSchema, names, types, sql, stateful,
+                badRows);
+    }
+
+    private static List<String> names(Schema schema) {
+        List<String> names = new ArrayList<>();
+        for (int c = 0; c < schema.size(); c++) {
+            names.add(schema.name(c));
+        }
+        return names;
+    }
+
+    /**
+     * Returns what to call a window operator's output columns when reporting a bad group, since their
+     * own names are internal. A key that is a plain column has that column's name; another has its
+     * name in the result, or else {@code key<N>}. An aggregate is left out (null) unless the result
+     * has it as a column.
+     */
+    private static List<String> groupNames(BoundQuery q, Schema input) {
+        int keys = q.keys().size();
+        List<String> names = new ArrayList<>(Collections.nCopies(keys + q.aggregates().size(), null));
+        for (Output out : q.outputs()) {
+            if (out.node() instanceof Nodes.Col col && col.index() < names.size()) {
+                names.set(col.index(), out.name());
+            }
+        }
+        for (int k = 0; k < keys; k++) {
+            if (q.keys().get(k) instanceof Nodes.Col col) {
+                names.set(k, input.name(col.index()));
+            } else if (names.get(k) == null) {
+                names.set(k, "key" + (k + 1));
+            }
+        }
+        names.add("window_start");
+        names.add("window_end");
+        return names;
     }
 
     /** Builds the temporal join of a query's two streams. Joined columns are named {@code alias.column}. */

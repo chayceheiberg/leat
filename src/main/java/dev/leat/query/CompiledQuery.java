@@ -48,10 +48,12 @@ public final class CompiledQuery {
     private final List<SqlType> outputTypes;
     private final String sql;
     private final List<Stateful> stateful;
+    private final BadRows badRows;
     private volatile Throwable failure;
 
     CompiledQuery(List<Ingest> inputs, List<String> aliases, List<String> streams, Emitter last, Schema outputSchema,
-            List<String> names, List<SqlType> types, String sql, List<Stateful> stateful) {
+            List<String> names, List<SqlType> types, String sql, List<Stateful> stateful,
+            BadRows badRows) {
         this.inputs = List.copyOf(inputs);
         this.aliases = List.copyOf(aliases);
         this.streams = List.copyOf(streams);
@@ -61,6 +63,7 @@ public final class CompiledQuery {
         this.outputTypes = List.copyOf(types);
         this.sql = sql;
         this.stateful = List.copyOf(stateful);
+        this.badRows = badRows;
         // Until the caller says where results go, fail with a message that says what to do, instead
         // of an operator's "has no downstream receiver".
         last.connect(batch -> {
@@ -227,6 +230,29 @@ public final class CompiledQuery {
     /** Sets where late rows of the input called {@code alias} go. See {@link #onLateRow(RowHandler)}. */
     public CompiledQuery onLateRow(String alias, RowHandler handler) {
         input(alias).lateOutput(new RowDispatch(handler));
+        return this;
+    }
+
+    /**
+     * Skips rows that an expression of the query fails on, such as by dividing by zero, and gives
+     * each to {@code handler}. Without this call the first such row stops the query. Call it before
+     * pushing data.
+     *
+     * <p>A skipped row counts for nothing: it is not in the result, nor in any aggregate, not even
+     * {@code COUNT(*)}. It is reported once, with the columns of the query's stream, or for a join
+     * those of both streams, named {@code alias.column}.
+     *
+     * <p>In a windowed query the select list is computed from finished groups, so a failure there,
+     * such as {@code SUM(a) / SUM(b)} where the second sum is zero, skips that group's result. What is
+     * reported is then the group: its keys, {@code window_start} and {@code window_end}, and any
+     * aggregate that is a result column by itself.
+     *
+     * <p>A bad row may be reported before the results of rows ahead of it. Only errors in the data
+     * are skipped. Late rows follow the stream's late policy, and an exception from {@code handler},
+     * as from any other handler, stops the query.
+     */
+    public CompiledQuery onBadRow(Consumer<? super BadRow> handler) {
+        badRows.handler(Objects.requireNonNull(handler, "handler"));
         return this;
     }
 

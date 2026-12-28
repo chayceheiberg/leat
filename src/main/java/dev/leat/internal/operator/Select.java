@@ -37,6 +37,10 @@ import java.util.function.IntConsumer;
  * <p>Output batches come from a pool, and the input batch is released once its rows have been
  * copied, so a steady stream reuses a few batches instead of allocating one per input batch.
  *
+ * <p>A row for which an expression throws ends the query, unless {@link Builder#onError} says to
+ * skip it. A skipped row is filtered out, and the expressions after the one that threw are not
+ * computed for it, so it is reported once.
+ *
  * <p>Build one with {@link #from(Schema)}:
  *
  * <pre>{@code
@@ -88,18 +92,20 @@ public final class Select extends Operator {
     /** Fills one output column of {@code out} from {@code in}. */
     @FunctionalInterface
     private interface Projection {
-        void project(Batch in, Batch out);
+        void project(Batch in, Batch out, RowErrors errors);
     }
 
     private static final int MAX_IDLE_BATCHES = 16;
 
     private final Schema outputSchema;
     private final List<Projection> projections;
+    private final RowErrors errors;
     private BatchPool pool;
 
-    private Select(Schema outputSchema, List<Projection> projections) {
+    private Select(Schema outputSchema, List<Projection> projections, RowErrors errors) {
         this.outputSchema = outputSchema;
         this.projections = List.copyOf(projections);
+        this.errors = errors;
     }
 
     /** Starts building a select over batches with the given input schema. */
@@ -120,7 +126,7 @@ public final class Select extends Operator {
         Batch out = pool.acquire();
         out.copyTimesAndFilterFrom(in);
         for (Projection p : projections) {
-            p.project(in, out);
+            p.project(in, out, errors);
         }
         in.release(); // this operator owns the input and is done with it
         if (out.filtered().cardinality() < out.count()) {
@@ -130,15 +136,27 @@ public final class Select extends Operator {
         }
     }
 
-    /** Calls {@code action} for every row that is in use, not filtered out, and not a watermark. */
-    private static void forEachLiveDataRow(Batch in, IntConsumer action) {
+    /**
+     * Calls {@code action} for every row that is in use, not filtered out, and not a watermark. A row
+     * it throws for, if {@code errors} says to skip it, is filtered out of both batches: of
+     * {@code in}, which this operator owns, so that the columns after this one pass over it.
+     */
+    private static void forEachLiveDataRow(Batch in, Batch out, RowErrors errors, IntConsumer action) {
         BitVector filtered = in.filtered();
         byte[] kinds = in.kinds();
         byte watermark = (byte) EventKind.WATERMARK.ordinal();
         int count = in.count();
         for (int row = filtered.nextClear(0); row >= 0 && row < count; row = filtered.nextClear(row + 1)) {
             if (kinds[row] != watermark) {
-                action.accept(row);
+                try {
+                    action.accept(row);
+                } catch (RuntimeException e) {
+                    if (!errors.skip(in, row, e)) {
+                        throw e;
+                    }
+                    filtered.set(row);
+                    out.filtered().set(row);
+                }
             }
         }
     }
@@ -148,6 +166,7 @@ public final class Select extends Operator {
         private final Schema input;
         private final Schema.Builder output = Schema.builder();
         private final List<Projection> projections = new ArrayList<>();
+        private RowErrors onError = RowErrors.FAIL;
 
         private Builder(Schema input) {
             this.input = input;
@@ -175,7 +194,7 @@ public final class Select extends Operator {
                 case BOOLEAN -> output.addBoolean(as, nullable);
                 case OBJECT -> output.addObject(as, input.javaType(src), nullable);
             }
-            projections.add((in, out) -> {
+            projections.add((in, out, errors) -> {
                 int n = in.count();
                 if (nullable) {
                     out.column(dst).nulls().copyFrom(in.column(src).nulls());
@@ -195,9 +214,9 @@ public final class Select extends Operator {
         public Builder longExpr(String name, LongFn fn) {
             int dst = projections.size();
             output.addLong(name);
-            projections.add((in, out) -> {
+            projections.add((in, out, errors) -> {
                 long[] values = out.longColumn(dst).values();
-                forEachLiveDataRow(in, row -> values[row] = fn.apply(in, row));
+                forEachLiveDataRow(in, out, errors, row -> values[row] = fn.apply(in, row));
             });
             return this;
         }
@@ -206,9 +225,9 @@ public final class Select extends Operator {
         public Builder intExpr(String name, IntFn fn) {
             int dst = projections.size();
             output.addInt(name);
-            projections.add((in, out) -> {
+            projections.add((in, out, errors) -> {
                 int[] values = out.intColumn(dst).values();
-                forEachLiveDataRow(in, row -> values[row] = fn.apply(in, row));
+                forEachLiveDataRow(in, out, errors, row -> values[row] = fn.apply(in, row));
             });
             return this;
         }
@@ -217,9 +236,9 @@ public final class Select extends Operator {
         public Builder doubleExpr(String name, DoubleFn fn) {
             int dst = projections.size();
             output.addDouble(name);
-            projections.add((in, out) -> {
+            projections.add((in, out, errors) -> {
                 double[] values = out.doubleColumn(dst).values();
-                forEachLiveDataRow(in, row -> values[row] = fn.apply(in, row));
+                forEachLiveDataRow(in, out, errors, row -> values[row] = fn.apply(in, row));
             });
             return this;
         }
@@ -228,9 +247,9 @@ public final class Select extends Operator {
         public Builder booleanExpr(String name, BooleanFn fn) {
             int dst = projections.size();
             output.addBoolean(name);
-            projections.add((in, out) -> {
+            projections.add((in, out, errors) -> {
                 boolean[] values = out.booleanColumn(dst).values();
-                forEachLiveDataRow(in, row -> values[row] = fn.apply(in, row));
+                forEachLiveDataRow(in, out, errors, row -> values[row] = fn.apply(in, row));
             });
             return this;
         }
@@ -239,9 +258,9 @@ public final class Select extends Operator {
         public Builder objectExpr(String name, Class<?> type, ObjectFn fn) {
             int dst = projections.size();
             output.addObject(name, type, false);
-            projections.add((in, out) -> {
+            projections.add((in, out, errors) -> {
                 Object[] values = out.objectColumn(dst).values();
-                forEachLiveDataRow(in, row -> values[row] = fn.apply(in, row));
+                forEachLiveDataRow(in, out, errors, row -> values[row] = fn.apply(in, row));
             });
             return this;
         }
@@ -253,10 +272,10 @@ public final class Select extends Operator {
         public Builder longExpr(String name, LongFn fn, RowPredicate isNull) {
             int dst = projections.size();
             output.addLong(name, true);
-            projections.add((in, out) -> {
+            projections.add((in, out, errors) -> {
                 long[] values = out.longColumn(dst).values();
                 BitVector nulls = out.column(dst).nulls();
-                forEachLiveDataRow(in, row -> {
+                forEachLiveDataRow(in, out, errors, row -> {
                     if (isNull.test(in, row)) {
                         nulls.set(row);
                     } else {
@@ -271,10 +290,10 @@ public final class Select extends Operator {
         public Builder intExpr(String name, IntFn fn, RowPredicate isNull) {
             int dst = projections.size();
             output.addInt(name, true);
-            projections.add((in, out) -> {
+            projections.add((in, out, errors) -> {
                 int[] values = out.intColumn(dst).values();
                 BitVector nulls = out.column(dst).nulls();
-                forEachLiveDataRow(in, row -> {
+                forEachLiveDataRow(in, out, errors, row -> {
                     if (isNull.test(in, row)) {
                         nulls.set(row);
                     } else {
@@ -289,10 +308,10 @@ public final class Select extends Operator {
         public Builder doubleExpr(String name, DoubleFn fn, RowPredicate isNull) {
             int dst = projections.size();
             output.addDouble(name, true);
-            projections.add((in, out) -> {
+            projections.add((in, out, errors) -> {
                 double[] values = out.doubleColumn(dst).values();
                 BitVector nulls = out.column(dst).nulls();
-                forEachLiveDataRow(in, row -> {
+                forEachLiveDataRow(in, out, errors, row -> {
                     if (isNull.test(in, row)) {
                         nulls.set(row);
                     } else {
@@ -307,10 +326,10 @@ public final class Select extends Operator {
         public Builder booleanExpr(String name, BooleanFn fn, RowPredicate isNull) {
             int dst = projections.size();
             output.addBoolean(name, true);
-            projections.add((in, out) -> {
+            projections.add((in, out, errors) -> {
                 boolean[] values = out.booleanColumn(dst).values();
                 BitVector nulls = out.column(dst).nulls();
-                forEachLiveDataRow(in, row -> {
+                forEachLiveDataRow(in, out, errors, row -> {
                     if (isNull.test(in, row)) {
                         nulls.set(row);
                     } else {
@@ -325,10 +344,10 @@ public final class Select extends Operator {
         public Builder objectExpr(String name, Class<?> type, ObjectFn fn, RowPredicate isNull) {
             int dst = projections.size();
             output.addObject(name, type, true);
-            projections.add((in, out) -> {
+            projections.add((in, out, errors) -> {
                 Object[] values = out.objectColumn(dst).values();
                 BitVector nulls = out.column(dst).nulls();
-                forEachLiveDataRow(in, row -> {
+                forEachLiveDataRow(in, out, errors, row -> {
                     if (isNull.test(in, row)) {
                         nulls.set(row);
                     } else {
@@ -339,9 +358,15 @@ public final class Select extends Operator {
             return this;
         }
 
+        /** Sets what happens to a row for which an expression throws. By default the error is thrown. */
+        public Builder onError(RowErrors errors) {
+            this.onError = errors;
+            return this;
+        }
+
         /** Builds the operator. */
         public Select build() {
-            return new Select(output.build(), projections);
+            return new Select(output.build(), projections, onError);
         }
     }
 }
