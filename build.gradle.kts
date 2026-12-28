@@ -27,7 +27,7 @@ group = "io.github.chayceheiberg"
 
 // main builds a snapshot. The release workflow passes the version from the git tag:
 // ./gradlew publishToMavenCentral -PreleaseVersion=0.1.0
-version = providers.gradleProperty("releaseVersion").getOrElse("0.1.0-SNAPSHOT")
+version = providers.gradleProperty("releaseVersion").getOrElse("0.2.0-SNAPSHOT")
 description = "A temporal, columnar stream processing library for Java, based on the Trill paper."
 
 java {
