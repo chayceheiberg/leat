@@ -75,12 +75,20 @@ import java.util.concurrent.atomic.AtomicReference;
  * from different threads, but data for a stream should be pushed by one thread at a time to keep
  * its order. Stop a query with {@link #stop(CompiledQuery)}; closing it directly would make the
  * next push to its streams fail.
+ *
+ * <p><b>Failures.</b> A query that fails, whether from an error in the data, a late row under the
+ * {@code FAIL} policy or an exception thrown by its handler, is stopped: it gets no more data and
+ * does not emit the windows it still holds, because they would be missing rows. Every other query
+ * still receives the whole batch. The exception is then thrown to whoever pushed, unchanged, with a
+ * suppressed note naming the query; if several queries failed, the others' exceptions are
+ * suppressed in the first. The batch has been delivered, so do not push it again.
+ * {@link CompiledQuery#failure()} tells which queries failed.
  */
 public final class Engine implements AutoCloseable {
 
     private final Catalog catalog = new Catalog();
     private final Map<String, StreamDef> streams = new HashMap<>();
-    private final Map<String, List<Ingest>> readers = new HashMap<>();
+    private final Map<String, List<Reader>> readers = new HashMap<>();
     // In the order the queries were added, which a checkpoint depends on. CompiledQuery has no equals,
     // so this compares by identity.
     private final Map<CompiledQuery, Boolean> queries = new LinkedHashMap<>();
@@ -92,6 +100,9 @@ public final class Engine implements AutoCloseable {
     private boolean restored;
     private ScheduledExecutorService timer;
     private volatile Thread timerThread;
+
+    /** One input of a query, reading one stream. */
+    private record Reader(CompiledQuery query, Ingest input) {}
 
     /** Creates an engine with no streams and no queries. */
     public Engine() {}
@@ -124,7 +135,7 @@ public final class Engine implements AutoCloseable {
         List<String> names = query.inputStreams();
         List<String> aliases = query.inputAliases();
         for (int i = 0; i < names.size(); i++) {
-            readers.get(names.get(i)).add(query.input(aliases.get(i)));
+            readers.get(names.get(i)).add(new Reader(query, query.input(aliases.get(i))));
         }
         queries.put(query, Boolean.TRUE);
         return query;
@@ -132,18 +143,29 @@ public final class Engine implements AutoCloseable {
 
     /**
      * Ends {@code query}, emitting what it still holds, and stops feeding it. Does nothing if it was
-     * already stopped or did not come from this engine.
+     * already stopped, stopped by a failure, or did not come from this engine.
      */
     public synchronized void stop(CompiledQuery query) {
-        if (queries.remove(query) == null) {
+        if (!remove(query)) {
             return;
         }
-        List<String> names = query.inputStreams();
-        List<String> aliases = query.inputAliases();
-        for (int i = 0; i < names.size(); i++) {
-            readers.get(names.get(i)).remove(query.input(aliases.get(i)));
+        try {
+            query.close();
+        } catch (RuntimeException | Error e) {
+            query.failed(e);
+            throw e;
         }
-        query.close();
+    }
+
+    /** Stops feeding {@code query}. Returns false if it was not running. */
+    private boolean remove(CompiledQuery query) {
+        if (queries.remove(query) == null) {
+            return false;
+        }
+        for (String stream : query.inputStreams()) {
+            readers.get(stream).removeIf(reader -> reader.query() == query);
+        }
+        return true;
     }
 
     /**
@@ -151,15 +173,15 @@ public final class Engine implements AutoCloseable {
      * already hold columnar data. Most callers use {@link #rows(String)} instead. The engine takes
      * the batch: do not use it afterwards. With no readers it is just released.
      *
+     * <p>If a query fails on the batch, that query is stopped, the others still receive it, and the
+     * query's exception is then thrown.
+     *
      * @throws IllegalArgumentException if the stream is not registered
      * @throws SchemaException if the batch's schema is not the stream's
      * @throws IllegalStateException if the engine is closed
      */
     public synchronized void push(String stream, Batch batch) {
         checkOpen();
-        if (Thread.currentThread() != timerThread) {
-            rethrowBackgroundFailure();
-        }
         StreamDef def = streams.get(stream);
         if (def == null) {
             throw new IllegalArgumentException("no stream called '" + stream + "'");
@@ -169,15 +191,62 @@ public final class Engine implements AutoCloseable {
             throw new SchemaException("batch schema " + batch.schema() + " differs from stream '" + stream
                     + "' schema " + def.schema());
         }
-        List<Ingest> to = readers.get(stream);
-        if (to.isEmpty()) {
+        Throwable error = deliver(List.copyOf(readers.get(stream)), batch);
+        // Only now, so that an earlier failure in the background does not cost this batch.
+        if (Thread.currentThread() != timerThread) {
+            error = combine(error, takeBackgroundFailure());
+        }
+        rethrow(error);
+    }
+
+    /**
+     * Gives {@code batch} to every reader, stopping the queries that fail on it. Returns what they
+     * threw, or null. {@code to} is a copy, because a failure or a handler can stop queries meanwhile.
+     */
+    private Throwable deliver(List<Reader> to, Batch batch) {
+        Throwable error = null;
+        boolean taken = false;
+        for (int i = 0; i < to.size(); i++) {
+            Reader reader = to.get(i);
+            if (!queries.containsKey(reader.query())) {
+                continue;
+            }
+            // The last reader takes the batch itself, the others a copy.
+            taken = i == to.size() - 1;
+            try {
+                reader.input().onBatch(taken ? batch : batch.copy());
+            } catch (RuntimeException | Error e) {
+                remove(reader.query());
+                reader.query().failed(e);
+                error = combine(error, e);
+            }
+        }
+        if (!taken) {
             batch.release();
-            return;
         }
-        for (int i = 0; i < to.size() - 1; i++) {
-            to.get(i).onBatch(batch.copy());
+        return error;
+    }
+
+    /** Returns {@code first} with {@code next} suppressed in it, or whichever is not null. */
+    private static Throwable combine(Throwable first, Throwable next) {
+        if (first == null) {
+            return next;
         }
-        to.get(to.size() - 1).onBatch(batch);
+        // Handlers may throw one shared exception, and an exception cannot suppress itself.
+        if (next != null && next != first) {
+            first.addSuppressed(next);
+        }
+        return first;
+    }
+
+    /** Throws {@code error}, which is unchecked, unless it is null. */
+    private static void rethrow(Throwable error) {
+        if (error instanceof Error e) {
+            throw e;
+        }
+        if (error != null) {
+            throw (RuntimeException) error;
+        }
     }
 
     /**
@@ -218,7 +287,7 @@ public final class Engine implements AutoCloseable {
      * <p>This makes the moment of delivery depend on the clock, so repeated runs may split batches
      * differently. Results do not change, because they depend only on event time. A failure on the
      * background thread, such as a late row under the {@code FAIL} policy, is thrown from the next
-     * {@code push} or from {@code close}.
+     * {@code push}, once its batch has been delivered, or from {@code close}.
      *
      * @throws IllegalArgumentException if {@code delay} is not positive
      * @throws IllegalStateException if the delay was already set or the engine is closed
@@ -247,17 +316,17 @@ public final class Engine implements AutoCloseable {
         for (RowWriter.Control writer : writers) {
             try {
                 writer.flushIfOlderThan(nanos);
-            } catch (RuntimeException e) {
-                backgroundFailure.compareAndSet(null, e);
+            } catch (RuntimeException | Error e) {
+                // Also an Error: one that escaped would end the timer without a word.
+                backgroundFailure.accumulateAndGet(e, Engine::combine);
             }
         }
     }
 
-    private void rethrowBackgroundFailure() {
+    /** Returns what went wrong in the background since the last call, or null. */
+    private RuntimeException takeBackgroundFailure() {
         Throwable failure = backgroundFailure.getAndSet(null);
-        if (failure != null) {
-            throw new IllegalStateException("sending a delayed batch failed", failure);
-        }
+        return failure == null ? null : new IllegalStateException("sending a delayed batch failed", failure);
     }
 
     /**
@@ -271,6 +340,9 @@ public final class Engine implements AutoCloseable {
      * <p>A checkpoint holds everything that was pushed before the call. For the position that the
      * caller records alongside it to be exact, nothing may be written to the engine at the same
      * time: call this from the thread that feeds it, or pause the feeders.
+     *
+     * <p>A query that was stopped, by {@link #stop} or by a failure, is not in the checkpoint, so
+     * restore it into an engine without that query.
      *
      * @throws CheckpointException {@code C303} if a value in a query's state is of a class a
      *     checkpoint cannot hold
@@ -328,6 +400,9 @@ public final class Engine implements AutoCloseable {
     /**
      * Sends what the writers still hold, then ends every query, emitting what each still holds.
      * Closing twice does nothing.
+     *
+     * <p>If a query fails while it ends, the others still end and emit what they hold, and the
+     * exception is thrown once everything is closed.
      */
     @Override
     public void close() {
@@ -339,23 +414,24 @@ public final class Engine implements AutoCloseable {
         }
         // Writers first, and without holding this lock: a writer takes its own lock and then ours
         // when it sends a batch, so taking ours first could deadlock.
-        RuntimeException error = null;
+        Throwable error = null;
         for (RowWriter.Control writer : writers) {
             try {
                 writer.flush();
-            } catch (RuntimeException e) {
-                if (error == null) {
-                    error = e;
-                } else {
-                    error.addSuppressed(e);
-                }
+            } catch (RuntimeException | Error e) {
+                error = combine(error, e);
             }
         }
         ScheduledExecutorService stopTimer;
         synchronized (this) {
             closed = true;
             for (CompiledQuery query : new ArrayList<>(queries.keySet())) {
-                query.close();
+                try {
+                    query.close();
+                } catch (RuntimeException | Error e) {
+                    query.failed(e);
+                    error = combine(error, e);
+                }
             }
             queries.clear();
             readers.values().forEach(List::clear);
@@ -364,10 +440,7 @@ public final class Engine implements AutoCloseable {
         if (stopTimer != null) {
             stopTimer.shutdownNow();
         }
-        if (error != null) {
-            throw error;
-        }
-        rethrowBackgroundFailure();
+        rethrow(combine(error, takeBackgroundFailure()));
     }
 
     private void checkOpen() {

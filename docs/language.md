@@ -447,7 +447,7 @@ Errors are reported before the query starts, except runtime errors.
 | `E112` | The streams in one query have different tick units. |
 | `E113` | A `NULL` has no type here, such as `SELECT NULL` or `COALESCE(NULL, NULL)`. |
 | `E120` | A record given to `onRow(Class, ...)` or `onLateRow(Class, ...)` does not fit the columns: a component without a column, a column without a component, or types that differ. Raised when the handler is registered, not by the query text. |
-| `R201` | Runtime error, such as division by zero. The query stops and reports the error. |
+| `R201` | Runtime error, such as division by zero. The query stops and reports the error. Other queries carry on. |
 
 Checkpoint errors come from `Engine.checkpoint` and `Engine.restore` (see section 7 of the
 [user guide](guide.md)), not from queries. They are reported by `CheckpointException`.
@@ -488,7 +488,7 @@ document.
 6. **Aggregate over `INT` returns `LONG` for `SUM`.** Prevents silent overflow, at the cost of an
    unexpected type.
 7. **Division of integers truncates.** Matches Java and most SQL dialects, but surprises some users.
-8. **Runtime errors stop the whole query.** A single bad row, such as division by zero, ends the
+8. **Runtime errors stop the whole query,** though not the engine's other queries. A single bad row, such as division by zero, ends the
    query. The alternative is to skip the row and report it.
 9. **`window_start` and `window_end` are not usable in `WHERE`.** They only exist after windowing.
 10. **Grouping keys without a window** (`GROUP BY symbol`) are rejected in v0 rather than meaning

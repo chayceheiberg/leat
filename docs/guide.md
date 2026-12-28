@@ -219,7 +219,7 @@ The engine then sends any partial batch whose oldest row has waited that long (c
 per delay), using one background daemon thread that `close()` stops. It is off by default, because
 it makes the moment of delivery depend on the clock, so two runs may split batches differently. A
 failure on that thread, such as a late row under the `FAIL` policy, is thrown from the next `push`
-or from `close()`. A row you are still setting is never sent half built.
+(after its batch is delivered) or from `close()`. A row you are still setting is never sent half built.
 
 **Whole batches (advanced).** If you already hold columnar data you can skip the row writer, at
 the price of managing a batch yourself. Most callers should use the writer above:
@@ -293,7 +293,7 @@ What happens to a late row is the stream's **late policy**:
 | Policy | Effect |
 |---|---|
 | `DROP` (default) | The row is discarded and counted. |
-| `FAIL` | A `LateEventException` is thrown. |
+| `FAIL` | A `LateEventException` is thrown and the query is stopped (section 8). |
 | `SIDE_OUTPUT` | The row goes to a receiver you provide, with the stream's own schema. |
 
 Late rows are never part of a result. With `SIDE_OUTPUT`, set where they go on each query that
@@ -376,6 +376,23 @@ The codes are in section 8 of [language.md](language.md). The design is in
 | `IllegalStateException` | Using something after it was closed, or a `SIDE_OUTPUT` stream with no late output. |
 
 The code table is in section 8 of [language.md](language.md).
+
+**When a running query fails.** An error in the data, a late row under `FAIL`, or an exception from
+your own `onRow` handler stops that query. It gets no more data, and the windows it still holds are
+not emitted, because they would be missing rows. The other queries are not affected and still
+receive the whole batch.
+
+The exception is thrown from the `append`, `watermark`, `push` or `close` that sent the data. It
+carries a suppressed note naming the query, which shows in the stack trace. If several queries fail
+at once, the first exception carries the others as suppressed ones. Do not send the data again: the
+other queries already have it.
+
+```java
+query.failure().ifPresent(cause -> System.err.println("stopped: " + cause));
+```
+
+To carry on after an exception your handler can throw, catch it inside the handler. A failed query
+is left out of later checkpoints, like one ended with `engine.stop(query)`.
 
 ## 9. Current limits
 

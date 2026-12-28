@@ -22,6 +22,7 @@ import dev.leat.operator.Emitter;
 import dev.leat.operator.Receiver;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.function.Consumer;
 
 /**
@@ -47,6 +48,7 @@ public final class CompiledQuery {
     private final List<SqlType> outputTypes;
     private final String sql;
     private final List<Stateful> stateful;
+    private volatile Throwable failure;
 
     CompiledQuery(List<Ingest> inputs, List<String> aliases, List<String> streams, Emitter last, Schema outputSchema,
             List<String> names, List<SqlType> types, String sql, List<Stateful> stateful) {
@@ -115,6 +117,29 @@ public final class CompiledQuery {
     /** Returns the SQL text the query was compiled from, exactly as given. */
     String sql() {
         return sql;
+    }
+
+    /**
+     * Returns what stopped this query, if an {@link Engine} stopped it because it failed. A failed
+     * query gets no more data and emits nothing more; see {@link Engine}.
+     */
+    public Optional<Throwable> failure() {
+        return Optional.ofNullable(failure);
+    }
+
+    /** Records that {@code cause} stopped this query, and notes on it which query that was. */
+    void failed(Throwable cause) {
+        failure = cause;
+        cause.addSuppressed(new FailedQuery(sql));
+    }
+
+    /** Names the failed query in the stack trace of its exception. It has no trace of its own. */
+    private static final class FailedQuery extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        FailedQuery(String sql) {
+            super("this stopped the query: " + sql, null, false, false);
+        }
     }
 
     /** Returns the stages that hold state, in a fixed order: the inputs, then the operators. */
