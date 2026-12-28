@@ -23,7 +23,7 @@ application that produces the events, so there is nothing to deploy.
 ## Why Leat
 
 - **Plain SQL with time built in.** Tumbling, hopping and session windows, and joins of two streams
-  that match events within a time bound, are part of the language, not libraries to assemble.
+  that match events within a time bound, are part of the language.
 - **Correct when events arrive late or out of order.** Queries use the time each event carries.
   Results are emitted once they are final, and the same events give the same answers whether they
   arrive live or are replayed from a file.
