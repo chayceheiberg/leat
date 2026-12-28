@@ -65,8 +65,9 @@ to that environment:
 5. Afterwards, update the install section of the README with the real dependency lines, and create
    a GitHub release for the tag.
 
-`main` always builds `0.1.0-SNAPSHOT`; the release version comes only from the tag, so there is no
-version commit to make.
+`main` builds a snapshot of the next version, now `0.2.0-SNAPSHOT`. The release version comes only from the tag,
+so there is no version commit to make before a release. After one, raise the snapshot version in
+[build.gradle.kts](../build.gradle.kts), so that `main` counts as newer than what was just published.
 
 ## Trying it without publishing
 
