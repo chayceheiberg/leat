@@ -172,6 +172,23 @@ class QuickstartTest {
         assertEquals(List.of("kitchen peaked at 23.0"), lines);
     }
 
+    /** The bad row example in the user guide. */
+    @Test
+    void guideBadRows() {
+        List<String> lines = new ArrayList<>();
+        try (Engine engine = new Engine().register(
+                StreamDef.of("trades", Trade.class, TickUnit.MILLISECONDS).withDefaultTimeColumn("ts"))) {
+            engine.query("SELECT symbol, price / qty AS unit_price FROM trades")
+                    .onRow(row -> lines.add(row.getString("symbol") + " " + row.getDouble("unit_price")))
+                    .onBadRow(bad -> lines.add("skipped " + bad.values() + ": " + bad.error().getMessage()));
+            var trades = engine.writer("trades", Trade.class);
+            trades.append(new Trade(100, "ACME", 10.0, 5));
+            trades.append(new Trade(400, "ZED", 12.0, 0));
+        }
+        assertEquals(List.of("ACME 2.0",
+                "skipped {ts=400, symbol=ZED, price=12.0, qty=0}: R201: division by zero"), lines);
+    }
+
     /** The checkpoint example in the README: save, restart with the same queries, restore, carry on. */
     @Test
     void readmeCheckpoint(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws java.io.IOException {

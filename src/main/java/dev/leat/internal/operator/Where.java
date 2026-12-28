@@ -33,10 +33,17 @@ public final class Where extends Operator {
     private static final byte WATERMARK = (byte) EventKind.WATERMARK.ordinal();
 
     private final RowPredicate predicate;
+    private final RowErrors errors;
 
     /** Creates a filter that keeps the rows for which {@code predicate} is true. */
     public Where(RowPredicate predicate) {
+        this(predicate, RowErrors.FAIL);
+    }
+
+    /** Like {@link #Where(RowPredicate)}, and asks {@code errors} about rows the predicate throws for. */
+    public Where(RowPredicate predicate, RowErrors errors) {
         this.predicate = predicate;
+        this.errors = errors;
     }
 
     @Override
@@ -45,7 +52,7 @@ public final class Where extends Operator {
         byte[] kinds = batch.kinds();
         int count = batch.count();
         for (int row = filtered.nextClear(0); row >= 0 && row < count; row = filtered.nextClear(row + 1)) {
-            if (kinds[row] != WATERMARK && !predicate.test(batch, row)) {
+            if (kinds[row] != WATERMARK && !keep(batch, row)) {
                 filtered.set(row);
             }
         }
@@ -53,6 +60,17 @@ public final class Where extends Operator {
             emit(batch);
         } else {
             batch.release();
+        }
+    }
+
+    private boolean keep(Batch batch, int row) {
+        try {
+            return predicate.test(batch, row);
+        } catch (RuntimeException e) {
+            if (errors.skip(batch, row, e)) {
+                return false;
+            }
+            throw e;
         }
     }
 }

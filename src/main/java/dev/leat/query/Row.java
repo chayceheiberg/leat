@@ -195,16 +195,23 @@ public final class Row {
         }
         List<String> parts = new ArrayList<>();
         for (int c = 0; c < schema.size(); c++) {
-            Object value = batch.column(c).isNull(index) ? null : switch (schema.type(c)) {
-                case LONG -> batch.longColumn(c).values()[index];
-                case INT -> batch.intColumn(c).values()[index];
-                case DOUBLE -> batch.doubleColumn(c).values()[index];
-                case BOOLEAN -> batch.booleanColumn(c).values()[index];
-                case OBJECT -> batch.objectColumn(c).values()[index];
-            };
-            parts.add(schema.name(c) + "=" + value);
+            parts.add(schema.name(c) + "=" + value(batch, c, index));
         }
         return "Row(" + String.join(", ", parts) + ")";
+    }
+
+    /** Returns the value of any column of {@code batch} at {@code row}, boxed, or null. */
+    static Object value(Batch batch, int column, int row) {
+        if (batch.column(column).isNull(row)) {
+            return null;
+        }
+        return switch (batch.schema().type(column)) {
+            case LONG -> batch.longColumn(column).values()[row];
+            case INT -> batch.intColumn(column).values()[row];
+            case DOUBLE -> batch.doubleColumn(column).values()[row];
+            case BOOLEAN -> batch.booleanColumn(column).values()[row];
+            case OBJECT -> batch.objectColumn(column).values()[row];
+        };
     }
 
     /** Returns this row's index, after checking that {@code column} is not null in it. */

@@ -391,6 +391,28 @@ other queries already have it.
 query.failure().ifPresent(cause -> System.err.println("stopped: " + cause));
 ```
 
+**Skipping bad rows.** For a query that should keep running through bad data, say where bad rows go:
+
+```java
+engine.query("SELECT symbol, price / qty AS unit_price FROM trades")
+        .onRow(row -> System.out.println(row.getString("symbol") + " " + row.getDouble("unit_price")))
+        .onBadRow(bad -> System.err.println("skipped " + bad.values() + ": " + bad.error().getMessage()));
+```
+
+A row that an expression fails on, here one with `qty` zero, is then skipped and handed over once as
+a `BadRow`: its event time, its values by column name, and the error. It is a copy, so it can be
+kept.
+
+- **A skipped row counts for nothing.** It is in no result and no aggregate, not even `COUNT(*)`.
+- **Groups can be bad too.** In a windowed query the select list is computed from finished groups. If
+  that fails, as in `SUM(a) / SUM(b)` with a zero sum, the group's result is skipped, and the
+  `BadRow` holds its keys, `window_start` and `window_end`, and any aggregate that is a result column
+  by itself.
+- **Only errors in the data are skipped.** Late rows follow the late policy, and an exception from a
+  handler, this one included, still stops the query.
+- **It is per query.** A row that is bad for one query may be fine for another. After restoring a
+  checkpoint, attach the handler again, as for `onRow`.
+
 To carry on after an exception your handler can throw, catch it inside the handler. A failed query
 is left out of later checkpoints, like one ended with `engine.stop(query)`.
 
