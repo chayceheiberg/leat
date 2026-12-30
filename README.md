@@ -5,7 +5,7 @@
 <h1 align="center">Leat</h1>
 
 <p align="center">
-  <b>SQL over streams of timestamped events. One jar, no dependencies, no server.</b>
+  <b>SQL over event streaming.
 </p>
 
 <p align="center">
