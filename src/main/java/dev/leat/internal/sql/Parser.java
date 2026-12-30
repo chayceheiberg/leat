@@ -110,8 +110,11 @@ final class Parser {
     }
 
     private boolean atIdent() {
-        Token.Type t = cur().type();
-        return t == Token.Type.IDENT || t == Token.Type.QUOTED_IDENT;
+        return isIdent(cur());
+    }
+
+    private static boolean isIdent(Token t) {
+        return t.type() == Token.Type.IDENT || t.type() == Token.Type.QUOTED_IDENT;
     }
 
     private String ident(String what) {
@@ -217,8 +220,12 @@ final class Parser {
             advance();
             return new Projection.Star();
         }
-        List<SelectItem> items = new ArrayList<>();
+        List<Projection.Item> items = new ArrayList<>();
         do {
+            if (atRecordStar()) {
+                items.add(recordStar());
+                continue;
+            }
             Expr e = expr();
             Optional<String> alias = Optional.empty();
             if (atKeyword("AS")) {
@@ -230,6 +237,25 @@ final class Parser {
             items.add(new SelectItem(e, alias));
         } while (comma());
         return new Projection.Items(items);
+    }
+
+    /** Returns whether the next tokens are a dotted path ending in {@code .*}, without consuming them. */
+    private boolean atRecordStar() {
+        int i = index;
+        while (isIdent(tokens.get(i)) && tokens.get(i + 1).isSymbol(".")) {
+            i += 2;
+        }
+        return i > index && tokens.get(i).isSymbol("*");
+    }
+
+    private Projection.RecordStar recordStar() {
+        List<String> path = new ArrayList<>();
+        while (!atSymbol("*")) {
+            path.add(ident("a record name"));
+            expectSymbol(".");
+        }
+        advance();
+        return new Projection.RecordStar(path);
     }
 
     private TableRef tableRef() {
@@ -503,11 +529,12 @@ final class Parser {
             expectSymbol(")");
             return new Expr.FunctionCall(name, false, args);
         }
-        if (atSymbol(".")) {
+        List<String> path = new ArrayList<>();
+        path.add(name);
+        while (atSymbol(".")) {
             advance();
-            String column = ident("a column name after '.'");
-            return new Expr.ColumnRef(Optional.of(name), column);
+            path.add(ident("a column name after '.'"));
         }
-        return new Expr.ColumnRef(Optional.empty(), name);
+        return new Expr.ColumnRef(path);
     }
 }

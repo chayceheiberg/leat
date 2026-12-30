@@ -24,12 +24,30 @@ public sealed interface Projection {
     /** {@code *}: every column of the source. */
     record Star() implements Projection {}
 
+    /** One entry of an explicit select list. */
+    sealed interface Item permits SelectItem, RecordStar {}
+
+    /**
+     * {@code path.*}: every column of one nested record.
+     *
+     * @param path the segments before the star, at least one
+     */
+    record RecordStar(List<String> path) implements Item {
+        /** Copies the path and checks it is not empty. */
+        public RecordStar {
+            path = List.copyOf(path);
+            if (path.isEmpty()) {
+                throw new IllegalArgumentException("empty record path");
+            }
+        }
+    }
+
     /**
      * An explicit list of items.
      *
      * @param items the items, at least one
      */
-    record Items(List<SelectItem> items) implements Projection {
+    record Items(List<Item> items) implements Projection {
         /** Copies the list and checks it is not empty. */
         public Items {
             items = List.copyOf(items);

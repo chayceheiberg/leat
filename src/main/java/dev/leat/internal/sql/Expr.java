@@ -101,16 +101,31 @@ public sealed interface Expr
     }
 
     /**
-     * A reference to a column.
+     * A reference to a column: a dotted path such as {@code price}, {@code t.price} or
+     * {@code t.venue.name}. Whether the first segment is a table alias or a record is not known
+     * from the text, so the binder decides. It rewrites a reference to two segments, the alias and
+     * the column's whole name (which may contain dots), and only then do {@link #qualifier()} and
+     * {@link #name()} have their full meaning.
      *
-     * @param qualifier the table alias before the dot, if written
-     * @param name the column name
+     * @param path the segments, at least one
      */
-    record ColumnRef(Optional<String> qualifier, String name) implements Expr {
-        /** Checks the parts are present. */
+    record ColumnRef(List<String> path) implements Expr {
+        /** Copies the path and checks it is not empty. */
         public ColumnRef {
-            Objects.requireNonNull(qualifier, "qualifier");
-            Objects.requireNonNull(name, "name");
+            path = List.copyOf(path);
+            if (path.isEmpty()) {
+                throw new IllegalArgumentException("empty column path");
+            }
+        }
+
+        /** Returns the first segment if there are others after it. */
+        public Optional<String> qualifier() {
+            return path.size() == 1 ? Optional.empty() : Optional.of(path.get(0));
+        }
+
+        /** Returns the segments after the qualifier, joined by dots, or the only segment. */
+        public String name() {
+            return path.size() == 1 ? path.get(0) : String.join(".", path.subList(1, path.size()));
         }
     }
 

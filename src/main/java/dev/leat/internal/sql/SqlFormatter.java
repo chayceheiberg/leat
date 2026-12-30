@@ -16,6 +16,7 @@
 package dev.leat.internal.sql;
 
 import java.util.List;
+import java.util.stream.Collectors;
 
 /** Writes a syntax tree back as source text that parses to an equal tree. */
 final class SqlFormatter {
@@ -30,14 +31,18 @@ final class SqlFormatter {
     static String format(Query q) {
         StringBuilder sb = new StringBuilder("SELECT ");
         if (q.projection() instanceof Projection.Items items) {
-            List<SelectItem> list = items.items();
+            List<Projection.Item> list = items.items();
             for (int i = 0; i < list.size(); i++) {
                 if (i > 0) {
                     sb.append(", ");
                 }
-                SelectItem item = list.get(i);
-                expr(sb, item.expr(), 0);
-                item.alias().ifPresent(a -> sb.append(" AS ").append(ident(a)));
+                switch (list.get(i)) {
+                    case SelectItem item -> {
+                        expr(sb, item.expr(), 0);
+                        item.alias().ifPresent(a -> sb.append(" AS ").append(ident(a)));
+                    }
+                    case Projection.RecordStar star -> sb.append(path(star.path())).append(".*");
+                }
             }
         } else {
             sb.append('*');
@@ -102,6 +107,10 @@ final class SqlFormatter {
         return '"' + name.replace("\"", "\"\"") + '"';
     }
 
+    private static String path(List<String> segments) {
+        return segments.stream().map(SqlFormatter::ident).collect(Collectors.joining("."));
+    }
+
     private static int level(Expr e) {
         return switch (e) {
             case Expr.Binary b -> b.op().precedence();
@@ -125,10 +134,7 @@ final class SqlFormatter {
             case Expr.BooleanLiteral b -> sb.append(b.value() ? "TRUE" : "FALSE");
             case Expr.NullLiteral n -> sb.append("NULL");
             case DurationLiteral d -> sb.append(d);
-            case Expr.ColumnRef c -> {
-                c.qualifier().ifPresent(q -> sb.append(ident(q)).append('.'));
-                sb.append(ident(c.name()));
-            }
+            case Expr.ColumnRef c -> sb.append(path(c.path()));
             case Expr.FunctionCall f -> {
                 sb.append(ident(f.name())).append('(');
                 if (f.star()) {

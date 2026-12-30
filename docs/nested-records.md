@@ -1,8 +1,8 @@
 # Nested records: design
 
-Status: proposal. Nothing here is implemented.
+Status: implemented. The [language reference](language.md) and the [user guide](guide.md) describe the result; this document records why it works this way.
 
-Today a record component whose type is another record becomes an opaque `OBJECT` column. A query can select it or group by it, but cannot read a field inside it. This design makes the fields of nested records ordinary columns that queries can filter, group, aggregate and join on.
+Before this design, a record component whose type is another record became an opaque `OBJECT` column. A query could select it or group by it, but not read a field inside it. This design makes the fields of nested records ordinary columns that queries can filter, group, aggregate and join on.
 
 ## Example
 
@@ -140,7 +140,7 @@ As with other tests in this project, each rule is checked by temporarily breakin
 3. `SELECT *` expansion and `p.*`.
 4. User guide and language reference.
 
-Each step is its own pull request, and each ends with the build and coverage floor passing.
+All four steps are done.
 
 ## Effect on checkpointing
 
