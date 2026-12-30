@@ -200,6 +200,16 @@ final class Parser {
                         groupToken.line(), groupToken.column());
             }
         }
+        Optional<Expr> having = Optional.empty();
+        if (atKeyword("HAVING")) {
+            Token t = advance();
+            if (window.isEmpty()) {
+                throw new SqlSyntaxException("E103",
+                        "HAVING filters groups, so it needs a GROUP BY with a window; use WHERE to filter rows",
+                        t.line(), t.column());
+            }
+            having = Optional.of(expr());
+        }
         if (selectAggregate != null && window.isEmpty()) {
             throw new SqlSyntaxException("E103",
                     "an aggregate over an unbounded stream needs a window",
@@ -212,7 +222,7 @@ final class Parser {
         if (cur().type() != Token.Type.EOF) {
             throw expected("end of query");
         }
-        return new Query(projection, from, join, where, keys, window);
+        return new Query(projection, from, join, where, keys, window, having);
     }
 
     private Projection projection() {
@@ -490,6 +500,9 @@ final class Parser {
                     advance();
                     return new Expr.NullLiteral();
                 }
+                if (t.text().equals("CASE")) {
+                    return caseExpr();
+                }
             }
             case SYMBOL -> {
                 if (t.text().equals("(")) {
@@ -505,6 +518,25 @@ final class Parser {
             default -> { }
         }
         throw expected("an expression");
+    }
+
+    private Expr caseExpr() {
+        advance();
+        Optional<Expr> operand = atKeyword("WHEN") ? Optional.empty() : Optional.of(expr());
+        List<Expr.When> whens = new ArrayList<>();
+        do {
+            expectKeyword("WHEN");
+            Expr test = expr();
+            expectKeyword("THEN");
+            whens.add(new Expr.When(test, expr()));
+        } while (atKeyword("WHEN"));
+        Optional<Expr> otherwise = Optional.empty();
+        if (atKeyword("ELSE")) {
+            advance();
+            otherwise = Optional.of(expr());
+        }
+        expectKeyword("END");
+        return new Expr.Case(operand, whens, otherwise);
     }
 
     private Expr identifierExpr() {

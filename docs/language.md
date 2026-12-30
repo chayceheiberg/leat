@@ -196,8 +196,8 @@ Rejected: a join must say how far apart events may be. See `E104`.
   with a one-millisecond tick `10s` is 10000 ticks. A duration that is not a whole number of ticks
   is an error (`E107`): `500ms` is rejected on a stream whose tick is one second.
 
-Reserved words: `AND AS BETWEEN BY FALSE FROM GROUP HOP IS JOIN NOT NULL ON OR SELECT SESSION TRUE
-TUMBLE USE WHERE WITHIN`. `TIMESTAMP` is recognized only directly after `USE`, so it can still be used as
+Reserved words: `AND AS BETWEEN BY CASE ELSE END FALSE FROM GROUP HAVING HOP IS JOIN NOT NULL ON OR
+SELECT SESSION THEN TRUE TUMBLE USE WHEN WHERE WITHIN`. `TIMESTAMP` is recognized only directly after `USE`, so it can still be used as
 a column name.
 
 ## 4. Grammar
@@ -206,7 +206,8 @@ EBNF. `[ x ]` is optional, `{ x }` is zero or more, `|` is alternation, quoted t
 or symbol.
 
 ```
-query         = "SELECT" select_list "FROM" source [ "WHERE" expr ] [ "GROUP" "BY" group_list ] ;
+query         = "SELECT" select_list "FROM" source [ "WHERE" expr ] 
+                [ "GROUP" "BY" group_list [ "HAVING" expr ] ] ;
 
 select_list   = "*" | select_item { "," select_item } ;
 select_item   = expr [ [ "AS" ] ident ] | path "." "*" ;
@@ -230,7 +231,10 @@ comp_op       = "=" | "<>" | "<" | "<=" | ">" | ">=" ;
 additive      = multiplicative { ( "+" | "-" ) multiplicative } ;
 multiplicative= unary { ( "*" | "/" | "%" ) unary } ;
 unary         = "-" unary | primary ;
-primary       = literal | column_ref | function_call | "(" expr ")" ;
+primary       = literal | column_ref | function_call | case_expr | "(" expr ")" ;
+
+case_expr     = "CASE" [ expr ] "WHEN" expr "THEN" expr { "WHEN" expr "THEN" expr }
+                [ "ELSE" expr ] "END" ;
 
 column_ref    = path ;
 path          = ident { "." ident } ;
@@ -299,11 +303,12 @@ Precedence, loosest first: `OR`, `AND`, `NOT`, comparison (including `BETWEEN` a
 `+ -`, `* / %`, unary minus.
 
 `AND` and `OR` do not promise short-circuit evaluation. A runtime error such as division by zero
-fails the query, unless it skips bad rows (section 8).
+fails the query, unless it skips bad rows (section 8). To guard an expression that can fail, use
+`CASE`, which does promise an order (section 5.7).
 
 ### 5.4 Functions
 
-Aggregates, allowed only in the select list of a windowed query (section 7):
+Aggregates, allowed only in the select list and `HAVING` of a windowed query (section 7):
 
 | Function | Argument | Result |
 |---|---|---|
@@ -332,7 +337,8 @@ nullable behaves exactly as it always did.
 - **Three-valued logic.** `NOT` of null is null. `false AND null` is false and `true OR null` is
   true, because the answer does not depend on the unknown. Every other combination with a null
   operand is null.
-- **`WHERE` and `ON`.** A row is kept only if the condition is true. False and null both drop it.
+- **`WHERE`, `ON` and `HAVING`.** A row or group is kept only if the condition is true. False and
+  null both drop it.
 - **`IS NULL` and `IS NOT NULL`** test for a null and are never null themselves.
 - **`NULL` takes its type from its neighbour.** In `px = NULL` it is a `DOUBLE`; in
   `COALESCE(venue, NULL)` it is a `STRING`. A `NULL` with nothing to give it a type, such as
@@ -369,6 +375,28 @@ A column reference is a path of one or more names: `price`, `venue.name`, `t.ven
   `t.*`, where `t` is a stream, is `E102`.
 - **Nulls.** If the record is null, all of its columns are.
 
+### 5.7 CASE
+
+```sql
+CASE WHEN qty >= 100 THEN 'large' WHEN qty >= 10 THEN 'medium' ELSE 'small' END
+CASE side WHEN 'B' THEN qty WHEN 'S' THEN -qty END
+```
+
+The result is that of the first `WHEN` that applies, else the `ELSE` result, else null.
+
+- In the first form each `WHEN` is a `BOOLEAN` condition, and it applies if it is true; false and
+  null do not. In the second, each `WHEN` is a value, and it applies if the operand `=` it. So
+  `WHEN NULL` never applies: write `CASE WHEN x IS NULL THEN ...`.
+- **Order is promised.** Conditions are computed in order up to the first that applies, and only the
+  chosen result is computed. `CASE WHEN qty = 0 THEN 0 ELSE price / qty END` never divides by zero.
+  Aggregates inside a `CASE` are the exception: they are computed for the whole group beforehand.
+- **Type.** All results must have one type, numbers widening to each other. A bare `NULL` takes the
+  type of the others, and one of them must have a type (`E113`).
+- **Nulls.** The result is nullable if any result is, or if there is no `ELSE`.
+
+`CASE` can be used wherever an expression can, including inside an aggregate:
+`SUM(CASE WHEN side = 'B' THEN qty ELSE 0 END)` adds up only some rows of each group.
+
 ## 6. Time and results
 
 ### 6.1 Event time of results
@@ -381,7 +409,17 @@ A column reference is a path of one or more names: `price`, `venue.name`, `t.ven
 ### 6.2 Window columns
 
 In a windowed query, `window_start` and `window_end` are available as `TIMESTAMP` columns in the
-select list. They are not available in `WHERE`, because windows are assigned after filtering.
+select list and in `HAVING`. They are not available in `WHERE`, because windows are assigned after filtering.
+
+`HAVING` filters finished groups, as `WHERE` filters rows before they are grouped:
+
+```sql
+SELECT symbol, SUM(qty) AS volume FROM trades GROUP BY symbol, TUMBLE(1m) HAVING COUNT(*) >= 10
+```
+
+It can use the grouping keys, any aggregate (selected or not), `window_start` and `window_end`. It
+cannot use the names given with `AS`: repeat the expression. The select list is not computed for a
+group that `HAVING` drops, so `HAVING SUM(qty) <> 0` makes it safe to divide by `SUM(qty)` there.
 
 ### 6.3 When results are emitted
 
@@ -440,15 +478,16 @@ A query is accepted only if all of these hold. Each failure has an error code (s
 2. Every expression type-checks.
 3. `WHERE` is `BOOLEAN`, contains no aggregate, and does not use `window_start` or `window_end`.
 4. If the select list contains an aggregate, the query has a window.
-5. In a windowed query, every select item is either an aggregate expression, a `window_start` or
-   `window_end` reference, or an expression built only from the grouping keys.
-6. A join has a `WITHIN` bound, and the `ON` condition is `BOOLEAN` and uses columns of both sides.
-7. A query without a join has exactly one stream in `FROM`.
-8. Every table reference has an event-time column: the one in `USE TIMESTAMP`, or else the stream's
+5. `HAVING` is `BOOLEAN` and follows a `GROUP BY` with a window.
+6. In a windowed query, every select item, and `HAVING`, is either an aggregate expression, a `window_start` or
+   `window_end` reference, or an expression built only from these and the grouping keys.
+7. A join has a `WITHIN` bound, and the `ON` condition is `BOOLEAN` and uses columns of both sides.
+8. A query without a join has exactly one stream in `FROM`.
+9. Every table reference has an event-time column: the one in `USE TIMESTAMP`, or else the stream's
    default. The column exists and has type `LONG` or `INT`.
-9. When the same stream appears twice in one `FROM`, the two references have different aliases.
-10. All streams in one query have the same tick unit.
-11. Output column names are unique, after `AS` aliases are applied. An unaliased expression gets the
+10. When the same stream appears twice in one `FROM`, the two references have different aliases.
+11. All streams in one query have the same tick unit.
+12. Output column names are unique, after `AS` aliases are applied. An unaliased expression gets the
    generated name `col<N>`, where `N` is its position in the output starting at 1; a bare column reference keeps
    its own name, without the alias: `t.venue.name` is named `venue.name`.
 
@@ -461,10 +500,10 @@ Errors are reported before the query starts, except runtime errors.
 | `E001` | Syntax error. The message gives the line, column, and the token found. |
 | `E101` | Unknown stream. |
 | `E102` | Unknown or ambiguous column. |
-| `E103` | Aggregate used without a window, or `WHERE` contains an aggregate. |
+| `E103` | Aggregate or `HAVING` used without a window, or `WHERE` contains an aggregate. |
 | `E104` | Join without a `WITHIN` bound. |
 | `E105` | Type mismatch, such as comparing a `STRING` to a `DOUBLE`. |
-| `E106` | Select item not computable from the grouping keys. |
+| `E106` | Select item or `HAVING` not computable from the grouping keys. |
 | `E107` | Invalid window parameter or duration: zero, `slide > size`, or not a whole number of ticks. |
 | `E108` | Duplicate output column name. |
 | `E109` | No event-time column: the stream has no default and the query has no `USE TIMESTAMP`. |
@@ -488,8 +527,8 @@ Checkpoint errors come from `Engine.checkpoint` and `Engine.restore` (see sectio
 
 ## 9. Not in v0
 
-Subqueries, `HAVING`, `ORDER BY`, `LIMIT`, `UNION`, `DISTINCT`, outer joins, joins of more than two
-streams, `CAST`, `CASE`, `IN`, `LIKE`, user-defined functions, DDL and DML (`CREATE`,
+Subqueries, `ORDER BY`, `LIMIT`, `UNION`, `DISTINCT`, outer joins, joins of more than two
+streams, `CAST`, `IN`, `LIKE`, user-defined functions, DDL and DML (`CREATE`,
 `INSERT`), retractions or updating results, and exponent number literals. Stream registration
 (schema, tick unit, default event-time column, ingest settings) is done through the Java API, not
 SQL.

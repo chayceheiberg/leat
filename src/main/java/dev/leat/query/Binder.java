@@ -116,7 +116,7 @@ final class Binder {
         for (Side s : sides) {
             sources.add(new Source(s.def(), s.alias(), s.timeColumn()));
         }
-        if (!windowed && !q.groupKeys().isEmpty()) {
+        if (!windowed && (!q.groupKeys().isEmpty() || q.having().isPresent())) {
             throw new QueryException("E103", "GROUP BY needs a window (TUMBLE, HOP or SESSION)");
         }
 
@@ -145,7 +145,7 @@ final class Binder {
                     throw new QueryException("E103", "an aggregate needs a window: " + item.expr());
                 }
             }
-            return new BoundQuery(sources, joinInfo, where, WindowKind.NONE, 0, 0, List.of(), List.of(), star,
+            return new BoundQuery(sources, joinInfo, where, WindowKind.NONE, 0, 0, List.of(), List.of(), null, star,
                     unwindowedOutputs(star, columns));
         }
         if (star) {
@@ -198,8 +198,12 @@ final class Binder {
         List<SelectItem> items = canonItems(projection);
         Map<Expr, Integer> aggIndex = new LinkedHashMap<>();
         List<AggCall> aggs = new ArrayList<>();
-        for (SelectItem item : items) {
-            for (Expr.FunctionCall call : aggregatesIn(item.expr())) {
+        Optional<Expr> havingExpr = q.having().map(this::canon);
+        List<Expr> overGroups = new ArrayList<>();
+        items.forEach(item -> overGroups.add(item.expr()));
+        havingExpr.ifPresent(overGroups::add);
+        for (Expr e : overGroups) {
+            for (Expr.FunctionCall call : aggregatesIn(e)) {
                 if (!aggIndex.containsKey(call)) {
                     aggIndex.put(call, aggs.size());
                     aggs.add(bindAggregate(call, input));
@@ -219,7 +223,14 @@ final class Binder {
             }
             outputs.add(new Output(name, node, node.type()));
         }
-        return new BoundQuery(sources, join, where, kind, size, slide, keys, aggs, false, outputs);
+        Node having = null;
+        if (havingExpr.isPresent()) {
+            having = adopt(bind(havingExpr.get(), post), SqlType.BOOLEAN);
+            if (having.type() != SqlType.BOOLEAN) {
+                throw new QueryException("E105", "HAVING must be BOOLEAN, not " + having.type());
+            }
+        }
+        return new BoundQuery(sources, join, where, kind, size, slide, keys, aggs, having, false, outputs);
     }
 
     private List<Output> unwindowedOutputs(boolean star, List<SelectItem> items) {
@@ -361,6 +372,9 @@ final class Binder {
             case Expr.Unary u -> new Expr.Unary(u.op(), canon(u.operand()));
             case Expr.Between b -> new Expr.Between(canon(b.value()), canon(b.low()), canon(b.high()));
             case Expr.IsNull n -> new Expr.IsNull(canon(n.operand()), n.negated());
+            case Expr.Case c -> new Expr.Case(c.operand().map(this::canon),
+                    c.whens().stream().map(w -> new Expr.When(canon(w.test()), canon(w.result()))).toList(),
+                    c.otherwise().map(this::canon));
             default -> e;
         };
     }
@@ -500,6 +514,14 @@ final class Binder {
             }
             case Expr.Unary u -> collectAggregates(u.operand(), out);
             case Expr.IsNull n -> collectAggregates(n.operand(), out);
+            case Expr.Case c -> {
+                c.operand().ifPresent(o -> collectAggregates(o, out));
+                for (Expr.When w : c.whens()) {
+                    collectAggregates(w.test(), out);
+                    collectAggregates(w.result(), out);
+                }
+                c.otherwise().ifPresent(o -> collectAggregates(o, out));
+            }
             case Expr.Between b -> {
                 collectAggregates(b.value(), out);
                 collectAggregates(b.low(), out);
@@ -661,6 +683,7 @@ final class Binder {
             case Expr.ColumnRef ref -> scope.unknownColumn(ref);
             case Expr.FunctionCall f -> bindFunction(f, scope);
             case Expr.Unary u -> bindUnary(u, scope);
+            case Expr.Case c -> bindCase(c, scope);
             case Expr.Binary b -> bindBinary(b, scope);
             case Expr.Between b -> {
                 Node value = bind(b.value(), scope);
@@ -819,8 +842,40 @@ final class Binder {
         for (Expr a : f.args()) {
             args.add(bind(a, scope));
         }
+        SqlType type = commonType(args, "COALESCE", "argument");
+        return new Nodes.Coalesce(args.stream().map(a -> adopt(a, type)).toList(), type);
+    }
+
+    /**
+     * {@code CASE}. With an operand, each branch's condition is {@code operand = value}. Without an
+     * {@code ELSE} the result is null when no branch applies. All results must have one type, numbers
+     * widening to each other.
+     */
+    private Node bindCase(Expr.Case c, Scope scope) {
+        Optional<Node> operand = c.operand().map(o -> bind(o, scope));
+        List<Node> conditions = new ArrayList<>();
+        List<Node> results = new ArrayList<>();
+        for (Expr.When w : c.whens()) {
+            Node test = bind(w.test(), scope);
+            Node condition = operand.isPresent()
+                    ? compare(BinaryOp.EQ, operand.get(), test) : adopt(test, SqlType.BOOLEAN);
+            if (condition.type() != SqlType.BOOLEAN) {
+                throw new QueryException("E105", "WHEN must be BOOLEAN, not " + condition.type());
+            }
+            conditions.add(condition);
+            results.add(bind(w.result(), scope));
+        }
+        results.add(c.otherwise().map(o -> bind(o, scope)).orElseGet(() -> new Nodes.NullConst(SqlType.NULL)));
+        SqlType type = commonType(results, "CASE", "result");
+        List<Node> typed = results.stream().map(r -> adopt(r, type)).toList();
+        int last = typed.size() - 1;
+        return new Nodes.Case(conditions, typed.subList(0, last), typed.get(last), type);
+    }
+
+    /** Returns the one type of {@code nodes}, numbers widening to each other and bare nulls ignored. */
+    private static SqlType commonType(List<Node> nodes, String where, String part) {
         SqlType type = null;
-        for (Node a : args) {
+        for (Node a : nodes) {
             SqlType t = a.type();
             if (t == SqlType.NULL) {
                 continue;
@@ -830,19 +885,15 @@ final class Binder {
             } else if (type.isNumeric() && t.isNumeric()) {
                 type = SqlType.widen(type, t);
             } else if (type != t) {
-                throw new QueryException("E105", "COALESCE arguments must have one type, not " + type + " and " + t);
+                throw new QueryException("E105", where + " " + part + "s must have one type, not " + type + " and " + t);
             }
         }
         if (type == null) {
-            throw new QueryException("E113", "NULL has no type in COALESCE; give it a typed argument");
+            throw new QueryException("E113", "NULL has no type in " + where + "; give it a typed " + part);
         }
         if (type == SqlType.OBJECT) {
-            throw new QueryException("E105", "COALESCE does not support " + type);
+            throw new QueryException("E105", where + " does not support " + type);
         }
-        List<Node> typed = new ArrayList<>();
-        for (Node a : args) {
-            typed.add(adopt(a, type));
-        }
-        return new Nodes.Coalesce(typed, type);
+        return type;
     }
 }

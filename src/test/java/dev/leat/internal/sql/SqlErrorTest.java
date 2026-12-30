@@ -91,7 +91,31 @@ class SqlErrorTest {
         Sql.parse("SELECT COUNT(*) FROM t GROUP BY HOP(1d, 1ms)");
     }
 
+    @Test
+    void havingWithoutAWindowIsE103() {
+        assertAt(reject("SELECT a FROM t HAVING a > 1"), "E103", 1, 17);
+        assertAt(reject("SELECT a FROM t WHERE a > 1 HAVING COUNT(*) > 1"), "E103", 1, 29);
+    }
+
     // ---- E001 ----
+
+    @Test
+    void caseMistakes() {
+        assertAt(reject("SELECT CASE END FROM t"), "E001", 1, 13);
+        assertAt(reject("SELECT CASE ELSE 1 END FROM t"), "E001", 1, 13);
+        assertAt(reject("SELECT CASE a THEN 1 END FROM t"), "E001", 1, 15);
+        assertAt(reject("SELECT CASE WHEN a END FROM t"), "E001", 1, 20);
+        assertAt(reject("SELECT CASE WHEN a THEN 1 FROM t"), "E001", 1, 27);
+        assertAt(reject("SELECT CASE WHEN a THEN 1 ELSE 2 WHEN b THEN 3 END FROM t"), "E001", 1, 34);
+        assertAt(reject("SELECT a FROM t HAVING"), "E103", 1, 17);
+        assertAt(reject("SELECT a FROM t GROUP BY TUMBLE(1s) HAVING a WHERE b"), "E001", 1, 46);
+    }
+
+    @Test
+    void deeplyNestedCaseIsRejectedNotAStackOverflow() {
+        String sql = "SELECT " + "CASE WHEN a THEN ".repeat(20_000) + "1" + " END".repeat(20_000) + " FROM t";
+        assertEquals("E001", reject(sql).code());
+    }
 
     @Test
     void aRecordStarIsOnlyAWholeSelectItem() {

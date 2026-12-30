@@ -474,7 +474,8 @@ class QueryCompilerTest {
                 new dev.leat.internal.sql.TableRef("trades", java.util.Optional.empty(), java.util.Optional.empty()),
                 java.util.Optional.empty(), java.util.Optional.empty(), List.of(),
                 java.util.Optional.of(new dev.leat.internal.sql.Window.Hop(
-                        new dev.leat.internal.sql.DurationLiteral(5, ms), new dev.leat.internal.sql.DurationLiteral(10, ms))));
+                        new dev.leat.internal.sql.DurationLiteral(5, ms), new dev.leat.internal.sql.DurationLiteral(10, ms))),
+                java.util.Optional.empty());
         assertEquals("E107", assertThrows(QueryException.class, () -> Binder.bind(hop, catalog())).code());
     }
 

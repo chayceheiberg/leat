@@ -478,6 +478,77 @@ final class Nodes {
         }
     }
 
+    /**
+     * {@code CASE}: the result of the first branch whose condition is true, or else {@code otherwise}.
+     * Conditions after that one, and the other results, are not computed, so a condition can guard a
+     * result that would fail.
+     */
+    static final class Case extends Node {
+        private final List<Node> conditions;
+        private final List<Node> results;
+        private final Node otherwise;
+        private final SqlType type;
+        private final boolean nullable;
+
+        Case(List<Node> conditions, List<Node> results, Node otherwise, SqlType type) {
+            this.conditions = List.copyOf(conditions);
+            this.results = List.copyOf(results);
+            this.otherwise = otherwise;
+            this.type = type;
+            boolean any = otherwise.nullable();
+            for (Node r : results) {
+                any |= r.nullable();
+            }
+            this.nullable = any;
+        }
+
+        @Override
+        SqlType type() {
+            return type;
+        }
+
+        @Override
+        boolean nullable() {
+            return nullable;
+        }
+
+        /** Returns the result that applies to {@code row}. */
+        private Node chosen(Batch b, int row) {
+            for (int i = 0; i < conditions.size(); i++) {
+                if (conditions.get(i).isTrue(b, row)) {
+                    return results.get(i);
+                }
+            }
+            return otherwise;
+        }
+
+        @Override
+        boolean isNull(Batch b, int row) {
+            Node result = chosen(b, row);
+            return result.nullable() && result.isNull(b, row);
+        }
+
+        @Override
+        long evalLong(Batch b, int row) {
+            return chosen(b, row).evalLong(b, row);
+        }
+
+        @Override
+        double evalDouble(Batch b, int row) {
+            return chosen(b, row).evalDouble(b, row);
+        }
+
+        @Override
+        boolean evalBool(Batch b, int row) {
+            return chosen(b, row).evalBool(b, row);
+        }
+
+        @Override
+        Object evalObj(Batch b, int row) {
+            return chosen(b, row).evalObj(b, row);
+        }
+    }
+
     /** {@code COALESCE(a, b, ...)}: the first argument that is not null. Null only if all of them are. */
     static final class Coalesce extends Node {
         private final List<Node> args;

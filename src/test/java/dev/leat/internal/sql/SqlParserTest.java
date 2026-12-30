@@ -68,6 +68,29 @@ class SqlParserTest {
         return ((Projection.Items) q.projection()).items().get(0) instanceof SelectItem s ? s.expr() : null;
     }
 
+    // ---- HAVING and CASE ----
+
+    @Test
+    void havingFollowsGroupBy() {
+        Query q = Sql.parse("SELECT s FROM t GROUP BY s, TUMBLE(1s) HAVING COUNT(*) > 2;");
+        assertEquals(Optional.of(bin(BinaryOp.GT, countStar(), num(2))), q.having());
+        assertEquals(Optional.empty(), Sql.parse("SELECT s FROM t GROUP BY s, TUMBLE(1s)").having());
+    }
+
+    @Test
+    void caseWithAndWithoutAnOperand() {
+        assertEquals(
+                new Expr.Case(Optional.empty(),
+                        List.of(new Expr.When(col("a"), num(1)), new Expr.When(col("b"), num(2))), Optional.of(num(3))),
+                expr("CASE WHEN a THEN 1 WHEN b THEN 2 ELSE 3 END"));
+        assertEquals(
+                new Expr.Case(Optional.of(col("a")), List.of(new Expr.When(num(1), col("b"))), Optional.empty()),
+                expr("case a when 1 then b end"));
+        assertEquals(
+                item(new Expr.Case(Optional.empty(), List.of(new Expr.When(col("a"), num(1))), Optional.empty()), "x"),
+                ((Projection.Items) Sql.parse("SELECT CASE WHEN a THEN 1 END x FROM t").projection()).items().get(0));
+    }
+
     // ---- column paths ----
 
     @Test
@@ -101,6 +124,7 @@ class SqlParserTest {
                         Optional.empty(),
                         Optional.of(bin(BinaryOp.GE, col("qty"), num(100))),
                         List.of(),
+                        Optional.empty(),
                         Optional.empty()),
                 q);
     }

@@ -122,6 +122,8 @@ Queries are a small dialect of SQL. These are the shapes that can be built, all 
 |---|---|
 | Filter and compute | `SELECT sensor, celsius * 9 / 5 + 32 AS fahrenheit FROM readings WHERE celsius > 30` |
 | Summarize every minute | `SELECT sensor, COUNT(*) AS n, AVG(celsius) AS average FROM readings GROUP BY sensor, TUMBLE(1m)` |
+| Keep only some groups | `SELECT sensor, MAX(celsius) AS peak FROM readings GROUP BY sensor, TUMBLE(1m) HAVING MAX(celsius) > 30` |
+| Choose between values | `SELECT sensor, CASE WHEN celsius > 30 THEN 'hot' ELSE 'ok' END AS state FROM readings` |
 | Use overlapping windows | `SELECT sensor, MAX(celsius) AS peak, window_start FROM readings GROUP BY sensor, HOP(1m, 10s)` |
 | Group bursts of activity | `SELECT sensor, COUNT(*) AS n, window_start, window_end FROM readings GROUP BY sensor, SESSION(30s)` |
 | Match two streams in time | `SELECT r.sensor, r.celsius, m.note FROM readings AS r JOIN maintenance AS m ON r.sensor = m.sensor WITHIN 5m` |
@@ -224,14 +226,14 @@ The jar is written to `build/libs/`.
   document that is reviewed before the code.
 - **[Contributing](CONTRIBUTING.md)**: building, tests, and the one rule about Trill.
 
-Not supported yet: outer joins, joins of more than two streams, subqueries, `HAVING`, `ORDER BY`,
-`DISTINCT`, `CASE`, and aggregates without a window.
+Not supported yet: outer joins, joins of more than two streams, subqueries, `ORDER BY`,
+`DISTINCT`, and aggregates without a window.
 
 ## Help wanted
 
 Contributions are welcome, from a bug report to a new operator. Some places to start:
 
-- **More of SQL.** `HAVING`, `CASE`, `DISTINCT`, `ORDER BY`, outer joins. The
+- **More of SQL.** `DISTINCT`, `IN`, `LIKE`, `CAST`, `ORDER BY`, outer joins. The
   [language reference](docs/language.md) says what each rule is today.
 - **Benchmarks on other hardware.** The batch-size results suggest a smaller default than 1,024,
   but only one machine has been measured. Numbers from others would settle it.

@@ -37,7 +37,8 @@ public sealed interface Expr
                 Expr.Binary,
                 Expr.Unary,
                 Expr.Between,
-                Expr.IsNull {
+                Expr.IsNull,
+                Expr.Case {
 
     /**
      * An integer literal. Whether it is an {@code INT} or {@code LONG} is decided later.
@@ -183,6 +184,40 @@ public sealed interface Expr
         public Unary {
             Objects.requireNonNull(op, "op");
             Objects.requireNonNull(operand, "operand");
+        }
+    }
+
+    /**
+     * {@code CASE WHEN condition THEN result ... [ELSE otherwise] END}, or, with an operand,
+     * {@code CASE operand WHEN value THEN result ... [ELSE otherwise] END}.
+     *
+     * @param operand the value each {@code WHEN} is compared with, if written
+     * @param whens the branches in order, at least one
+     * @param otherwise the result when no branch applies, if written
+     */
+    record Case(Optional<Expr> operand, List<When> whens, Optional<Expr> otherwise) implements Expr {
+        /** Copies the branches and checks there is at least one. */
+        public Case {
+            Objects.requireNonNull(operand, "operand");
+            whens = List.copyOf(whens);
+            if (whens.isEmpty()) {
+                throw new IllegalArgumentException("CASE without WHEN");
+            }
+            Objects.requireNonNull(otherwise, "otherwise");
+        }
+    }
+
+    /**
+     * One branch of a {@link Case}.
+     *
+     * @param test the condition, or the value to compare the operand with
+     * @param result the result if this branch is the first that applies
+     */
+    record When(Expr test, Expr result) {
+        /** Checks the parts are present. */
+        public When {
+            Objects.requireNonNull(test, "test");
+            Objects.requireNonNull(result, "result");
         }
     }
 

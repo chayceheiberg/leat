@@ -99,5 +99,6 @@ A window with no events is never emitted, so an aggregate over a non-nullable co
 ## 8. Not done
 
 - Outer joins, which would be the main source of nulls that no column declared.
-- `CASE`, `NULLIF`, and `CAST`, which have their own null rules.
+- `NULLIF` and `CAST`, which have their own null rules. `CASE` was added later: see section 5.7 of
+  [language.md](language.md).
 - Ordering nulls, because there is no `ORDER BY`.

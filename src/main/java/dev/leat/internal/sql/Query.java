@@ -30,6 +30,7 @@ import java.util.Optional;
  * @param where the filter, if any
  * @param groupKeys the grouping keys, in source order, without the window
  * @param window the window, if any
+ * @param having the filter on finished groups, if any
  */
 public record Query(
         Projection projection,
@@ -37,7 +38,8 @@ public record Query(
         Optional<Join> join,
         Optional<Expr> where,
         List<Expr> groupKeys,
-        Optional<Window> window) {
+        Optional<Window> window,
+        Optional<Expr> having) {
 
     /** Checks the parts are present and copies the key list. */
     public Query {
@@ -47,6 +49,7 @@ public record Query(
         Objects.requireNonNull(where, "where");
         groupKeys = List.copyOf(groupKeys);
         Objects.requireNonNull(window, "window");
+        Objects.requireNonNull(having, "having");
     }
 
     @Override
