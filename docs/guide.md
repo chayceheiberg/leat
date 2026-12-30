@@ -433,7 +433,7 @@ is left out of later checkpoints, like one ended with `engine.stop(query)`.
   `WITHIN` bound. A filter on one side of a join runs after the join.
 - Group and join keys are held as boxed lists, so very high-cardinality keys cost more than
   they should.
-- No outer joins, `HAVING`, `ORDER BY`, `DISTINCT`, subqueries, or `CASE`. Section 9 of
+- No outer joins, `ORDER BY`, `DISTINCT` or subqueries. Section 9 of
   [language.md](language.md) has the full list.
 - The API is not yet stable.
 

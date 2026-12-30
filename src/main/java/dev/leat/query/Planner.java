@@ -38,7 +38,8 @@ import java.util.List;
  * Turns a {@link BoundQuery} into a pipeline of operators:
  *
  * <pre>
- * Ingest -> [Where] -> [Select: keys and aggregate arguments] -> [window aggregate] -> [Select: result]
+ * Ingest -> [Where] -> [Select: keys and aggregate arguments] -> [window aggregate]
+ *        -> [Where: HAVING] -> [Select: result]
  * </pre>
  *
  * <p>For a join, two {@code Ingest}s feed a {@code TemporalJoin}, and its output takes the place of
@@ -138,6 +139,10 @@ final class Planner {
             tail = aggregate;
             tailSchema = aggregateSchema;
             errors = badRows.reportedAs(groupNames(q, inputSchema));
+            if (q.having() != null) {
+                Node having = q.having();
+                tail = tail.connect(new Where(having::isTrue, errors));
+            }
         }
 
         Schema outputSchema = tailSchema;

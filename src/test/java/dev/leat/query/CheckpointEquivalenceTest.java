@@ -116,7 +116,9 @@ class CheckpointEquivalenceTest {
     void sessionsWithDisorderLateRowsAndSeveralQueries() throws IOException {
         check("session slack", stream(15, LatePolicy.SIDE_OUTPUT, 1024),
                 List.of("SELECT sensor, COUNT(*) AS n, MAX(label) AS m FROM r GROUP BY sensor, SESSION(4ms)",
-                        "SELECT COUNT(*) AS n FROM r GROUP BY SESSION(2ms)", AGGREGATES),
+                        "SELECT COUNT(*) AS n FROM r GROUP BY SESSION(2ms)", AGGREGATES,
+                        "SELECT sensor, SUM(CASE WHEN v > 50 THEN 1 ELSE 0 END) AS high FROM r "
+                                + "GROUP BY sensor, SESSION(4ms) HAVING COUNT(*) > 1"),
                 events(15, 600, 25), 25, 25);
     }
 

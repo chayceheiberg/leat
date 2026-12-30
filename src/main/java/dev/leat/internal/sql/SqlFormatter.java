@@ -77,6 +77,10 @@ final class SqlFormatter {
                 window(sb, q.window().get());
             }
         }
+        q.having().ifPresent(h -> {
+            sb.append(" HAVING ");
+            expr(sb, h, 0);
+        });
         return sb.toString();
     }
 
@@ -164,6 +168,16 @@ final class SqlFormatter {
                 expr(sb, b.low(), ADD_LEVEL);
                 sb.append(" AND ");
                 expr(sb, b.high(), ADD_LEVEL);
+            }
+            case Expr.Case c -> {
+                sb.append("CASE");
+                c.operand().ifPresent(o -> expr(sb.append(' '), o, 0));
+                for (Expr.When w : c.whens()) {
+                    expr(sb.append(" WHEN "), w.test(), 0);
+                    expr(sb.append(" THEN "), w.result(), 0);
+                }
+                c.otherwise().ifPresent(o -> expr(sb.append(" ELSE "), o, 0));
+                sb.append(" END");
             }
             case Expr.IsNull n -> {
                 expr(sb, n.operand(), ADD_LEVEL);

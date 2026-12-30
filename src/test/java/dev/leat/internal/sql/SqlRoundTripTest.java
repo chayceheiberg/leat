@@ -16,6 +16,7 @@
 package dev.leat.internal.sql;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.Random;
 import org.junit.jupiter.api.Test;
 
@@ -31,6 +32,10 @@ class SqlRoundTripTest {
             "SELECT symbol, COUNT(*) AS n, window_start, window_end FROM trades GROUP BY symbol, SESSION(5s)",
             "SELECT t.symbol, t.price, q.bid FROM trades AS t JOIN quotes AS q ON t.symbol = q.symbol WITHIN 2s",
             "SELECT * FROM trades",
+            "SELECT s, SUM(q) AS n FROM t WHERE q > 0 GROUP BY s, TUMBLE(1s) HAVING SUM(q) > 10 AND s <> 'x' OR s IS NULL",
+            "SELECT CASE WHEN a > 1 OR b THEN 'x' WHEN c THEN 'y' ELSE 'z' END AS k, CASE a + 1 WHEN 1 THEN b END * 2 FROM t",
+            "SELECT CASE CASE a WHEN 1 THEN 2 END WHEN 2 THEN CASE WHEN b THEN 1 END ELSE -a END FROM t",
+            "SELECT \"case\", \"end\" FROM t",
             "SELECT venue.name, t.venue.address.city, \"venue.name\", t.\"a.b\".c, a.b * c.d FROM trades AS t",
             "SELECT venue.*, price, t.venue.\"my address\".* FROM trades AS t WHERE venue.country = 'US'",
             "SELECT * FROM trades USE TIMESTAMP tradeTime",
@@ -88,7 +93,7 @@ class SqlRoundTripTest {
     }
 
     private static Expr randomExpr(Random rnd, int depth) {
-        int pick = depth == 0 ? rnd.nextInt(5) : rnd.nextInt(15);
+        int pick = depth == 0 ? rnd.nextInt(5) : rnd.nextInt(17);
         return switch (pick) {
             case 0 -> new Expr.IntegerLiteral(rnd.nextInt(1000));
             case 1 -> SqlParserTest.col("c" + rnd.nextInt(3));
@@ -106,6 +111,13 @@ class SqlRoundTripTest {
             case 11 -> new Expr.FunctionCall("ABS", false, List.of(randomExpr(rnd, depth - 1)));
             case 12 -> new Expr.IsNull(randomExpr(rnd, depth - 1), rnd.nextBoolean());
             case 13 -> new Expr.NullLiteral();
+            case 14, 15 -> new Expr.Case(
+                    rnd.nextBoolean() ? Optional.empty() : Optional.of(randomExpr(rnd, depth - 1)),
+                    rnd.nextInt(3) > 0
+                            ? List.of(new Expr.When(randomExpr(rnd, depth - 1), randomExpr(rnd, depth - 1)))
+                            : List.of(new Expr.When(randomExpr(rnd, depth - 1), randomExpr(rnd, depth - 1)),
+                                    new Expr.When(randomExpr(rnd, depth - 1), randomExpr(rnd, depth - 1))),
+                    rnd.nextBoolean() ? Optional.empty() : Optional.of(randomExpr(rnd, depth - 1)));
             default -> new Expr.BooleanLiteral(rnd.nextBoolean());
         };
     }

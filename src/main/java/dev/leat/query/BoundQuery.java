@@ -26,7 +26,7 @@ import java.util.List;
  * {@code keys}, aggregate arguments and (for an unwindowed query) {@code outputs} read the columns
  * of the stream, or of the join's output: the left stream's columns, then the right's. For a windowed query, {@code outputs} read the
  * aggregate's output columns: the keys, then the aggregates, then {@code window_start} and
- * {@code window_end}.
+ * {@code window_end}. {@code having} reads the same columns, and is null if there is none.
  */
 record BoundQuery(
         List<Source> sources,
@@ -37,6 +37,7 @@ record BoundQuery(
         long slide,
         List<Node> keys,
         List<AggCall> aggregates,
+        Node having,
         boolean star,
         List<Output> outputs) {
 

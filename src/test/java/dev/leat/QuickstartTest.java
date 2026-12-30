@@ -251,6 +251,9 @@ class QuickstartTest {
             for (String sql : List.of(
                     "SELECT sensor, celsius * 9 / 5 + 32 AS fahrenheit FROM readings WHERE celsius > 30",
                     "SELECT sensor, COUNT(*) AS n, AVG(celsius) AS average FROM readings GROUP BY sensor, TUMBLE(1m)",
+                    "SELECT sensor, MAX(celsius) AS peak FROM readings GROUP BY sensor, TUMBLE(1m)"
+                            + " HAVING MAX(celsius) > 30",
+                    "SELECT sensor, CASE WHEN celsius > 30 THEN 'hot' ELSE 'ok' END AS state FROM readings",
                     "SELECT sensor, MAX(celsius) AS peak, window_start FROM readings GROUP BY sensor, HOP(1m, 10s)",
                     "SELECT sensor, COUNT(*) AS n, window_start, window_end FROM readings GROUP BY sensor, SESSION(30s)",
                     "SELECT r.sensor, r.celsius, m.note FROM readings AS r JOIN maintenance AS m"
