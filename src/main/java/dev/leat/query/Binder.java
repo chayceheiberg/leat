@@ -48,8 +48,9 @@ import java.util.Set;
  *
  * <p>A query reads one stream, or two streams joined with {@code JOIN ... ON ... WITHIN}. Columns
  * are resolved to positions in the input's columns: for a join, the left stream's columns followed
- * by the right's. Every column reference is rewritten to carry its stream alias, so the same column
- * written with and without a qualifier compares equal.
+ * by the right's. Every column reference is rewritten to its stream alias and the column's whole
+ * name, so the same column written with and without a qualifier compares equal, and so do
+ * {@code venue.name} and {@code "venue.name"}.
  *
  * <p>The {@code ON} condition is split into its {@code AND}ed parts. Equalities between a column of
  * each stream become the join's keys, and every other part is an extra condition applied to joined
@@ -131,20 +132,21 @@ final class Binder {
             where = where == null ? condition : new Nodes.Logic(true, where, condition);
         }
 
-        List<SelectItem> items = switch (q.projection()) {
+        List<Projection.Item> items = switch (q.projection()) {
             case Projection.Items i -> i.items();
             case Projection.Star s -> List.of();
         };
         boolean star = q.projection() instanceof Projection.Star;
 
         if (!windowed) {
-            for (SelectItem item : items) {
-                if (!aggregatesIn(canon(item.expr())).isEmpty()) {
+            List<SelectItem> columns = canonItems(items);
+            for (SelectItem item : columns) {
+                if (!aggregatesIn(item.expr()).isEmpty()) {
                     throw new QueryException("E103", "an aggregate needs a window: " + item.expr());
                 }
             }
             return new BoundQuery(sources, joinInfo, where, WindowKind.NONE, 0, 0, List.of(), List.of(), star,
-                    unwindowedOutputs(star, items));
+                    unwindowedOutputs(star, columns));
         }
         if (star) {
             throw new QueryException("E106", "SELECT * cannot be used with a window");
@@ -153,7 +155,7 @@ final class Binder {
     }
 
     private BoundQuery bindWindowed(
-            Query q, List<SelectItem> items, List<Source> sources, JoinInfo join, Node where) {
+            Query q, List<Projection.Item> projection, List<Source> sources, JoinInfo join, Node where) {
         WindowKind kind;
         long size = 0;
         long slide = 0;
@@ -193,13 +195,11 @@ final class Binder {
             keys.add(node);
         }
 
-        List<Expr> canonItems = new ArrayList<>();
+        List<SelectItem> items = canonItems(projection);
         Map<Expr, Integer> aggIndex = new LinkedHashMap<>();
         List<AggCall> aggs = new ArrayList<>();
         for (SelectItem item : items) {
-            Expr e = canon(item.expr());
-            canonItems.add(e);
-            for (Expr.FunctionCall call : aggregatesIn(e)) {
+            for (Expr.FunctionCall call : aggregatesIn(item.expr())) {
                 if (!aggIndex.containsKey(call)) {
                     aggIndex.put(call, aggs.size());
                     aggs.add(bindAggregate(call, input));
@@ -211,7 +211,7 @@ final class Binder {
         List<Output> outputs = new ArrayList<>();
         Set<String> names = new HashSet<>();
         for (int i = 0; i < items.size(); i++) {
-            Node node = bind(canonItems.get(i), post);
+            Node node = bind(items.get(i).expr(), post);
             String name = items.get(i).outputName(i + 1);
             requireTyped(node, "output column '" + name + "'");
             if (!names.add(name)) {
@@ -238,7 +238,7 @@ final class Binder {
         InputScope input = new InputScope();
         Set<String> names = new HashSet<>();
         for (int i = 0; i < items.size(); i++) {
-            Node node = bind(canon(items.get(i).expr()), input);
+            Node node = bind(items.get(i).expr(), input);
             String name = items.get(i).outputName(i + 1);
             requireTyped(node, "output column '" + name + "'");
             if (!names.add(name)) {
@@ -294,7 +294,64 @@ final class Binder {
 
     // ---- canonical form ----
 
-    /** Rewrites an expression so equal expressions are equal records: no qualifiers, upper-case functions. */
+    /** Returns the select list with canonical expressions, and each {@code path.*} replaced by its columns. */
+    private List<SelectItem> canonItems(List<Projection.Item> items) {
+        List<SelectItem> out = new ArrayList<>();
+        for (Projection.Item item : items) {
+            switch (item) {
+                case SelectItem s -> out.add(new SelectItem(canon(s.expr()), s.alias()));
+                case Projection.RecordStar star -> expand(star, out);
+            }
+        }
+        return out;
+    }
+
+    /** Adds an item for every column of the record that {@code star} names, in schema order. */
+    private void expand(Projection.RecordStar star, List<SelectItem> out) {
+        List<String> path = star.path();
+        String written = String.join(".", path);
+        List<Side> candidates = sides;
+        String record = written;
+        Optional<Side> qualifier = findSide(path.get(0));
+        if (qualifier.isPresent()) {
+            if (path.size() == 1) {
+                throw new QueryException("E102", "'" + written + "' in '" + written
+                        + ".*' is a stream, not a record; only the fields of a nested record can be listed this way");
+            }
+            candidates = List.of(qualifier.get());
+            record = String.join(".", path.subList(1, path.size()));
+        }
+        Side found = null;
+        for (Side side : candidates) {
+            if (firstField(side.schema(), record).isPresent()) {
+                if (found != null) {
+                    throw ambiguous("record", record, found, side);
+                }
+                found = side;
+            }
+        }
+        if (found == null) {
+            throw new QueryException("E102", "'" + written + "' in '" + written + ".*' is not a record");
+        }
+        Schema schema = found.schema();
+        for (int c = 0; c < schema.size(); c++) {
+            if (schema.name(c).startsWith(record + ".")) {
+                out.add(new SelectItem(resolved(found, schema.name(c)), Optional.empty()));
+            }
+        }
+    }
+
+    /** Returns the first column inside the nested record {@code record}, or empty if there is no such record. */
+    private static Optional<String> firstField(Schema schema, String record) {
+        for (int c = 0; c < schema.size(); c++) {
+            if (schema.name(c).startsWith(record + ".")) {
+                return Optional.of(schema.name(c));
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** Rewrites an expression so equal expressions are equal records: resolved columns, upper-case functions. */
     private Expr canon(Expr e) {
         return switch (e) {
             case Expr.ColumnRef ref -> qualify(ref);
@@ -309,38 +366,68 @@ final class Binder {
     }
 
     /**
-     * Gives a column reference the alias of the stream it belongs to. A name that exists in no stream
-     * is left unqualified (it may be {@code window_start} or {@code window_end}, or an error that the
+     * Resolves a column path to the alias of the stream it belongs to and the column's whole name.
+     * If the first of several segments is an alias, the rest is a column of that stream. Otherwise
+     * the whole path is a column, looked up in every stream. A single name that exists in no stream
+     * is left as it is (it may be {@code window_start} or {@code window_end}, or an error that the
      * scope reports). A name in both streams of a join must be written with its alias.
      */
     private Expr.ColumnRef qualify(Expr.ColumnRef ref) {
-        if (ref.qualifier().isPresent()) {
-            Side side = sideNamed(ref.qualifier().get());
+        Optional<Side> qualifier = ref.qualifier().flatMap(this::findSide);
+        if (qualifier.isPresent()) {
+            Side side = qualifier.get();
             if (indexOf(side.schema(), ref.name()) < 0) {
-                throw new QueryException("E102", "unknown column '" + ref.name() + "' in '" + side.alias() + "'");
+                throw notAColumn(ref.name(), List.of(side), side.alias() + ".",
+                        "unknown column '" + ref.name() + "' in '" + side.alias() + "'");
             }
-            return ref;
+            return resolved(side, ref.name());
         }
+        String name = String.join(".", ref.path());
         Side found = null;
         for (Side side : sides) {
-            if (indexOf(side.schema(), ref.name()) >= 0) {
+            if (indexOf(side.schema(), name) >= 0) {
                 if (found != null) {
-                    throw new QueryException("E102", "column '" + ref.name() + "' is ambiguous: it is in both '"
-                            + found.alias() + "' and '" + side.alias() + "'; write it with its alias");
+                    throw ambiguous("column", name, found, side);
                 }
                 found = side;
             }
         }
-        return found == null ? ref : new Expr.ColumnRef(Optional.of(found.alias()), ref.name());
+        if (found != null) {
+            return resolved(found, name);
+        }
+        if (ref.qualifier().isPresent()) {
+            throw notAColumn(name, sides, "", "unknown column '" + name + "', and '" + ref.qualifier().get()
+                    + "' is not a table or alias");
+        }
+        return ref;
     }
 
-    private Side sideNamed(String alias) {
-        for (Side side : sides) {
-            if (side.alias().equals(alias)) {
-                return side;
+    private static Expr.ColumnRef resolved(Side side, String column) {
+        return new Expr.ColumnRef(List.of(side.alias(), column));
+    }
+
+    private static QueryException ambiguous(String what, String name, Side first, Side second) {
+        return new QueryException("E102", what + " '" + name + "' is ambiguous: it is in both '"
+                + first.alias() + "' and '" + second.alias() + "'; write it with its alias");
+    }
+
+    /**
+     * Returns the error for a name that is no column of {@code in}: {@code E114} if it is a nested
+     * record there, else {@code E102} with the message {@code unknown}.
+     */
+    private static QueryException notAColumn(String name, List<Side> in, String prefix, String unknown) {
+        for (Side side : in) {
+            Optional<String> field = firstField(side.schema(), name);
+            if (field.isPresent()) {
+                return new QueryException("E114", "'" + prefix + name + "' is a record, not a column; use its fields, such as "
+                        + prefix + field.get() + ", or list them all with " + prefix + name + ".* in the select list");
             }
         }
-        throw new QueryException("E102", "unknown table or alias '" + alias + "'");
+        return new QueryException("E102", unknown);
+    }
+
+    private Optional<Side> findSide(String alias) {
+        return sides.stream().filter(side -> side.alias().equals(alias)).findFirst();
     }
 
     // ---- joins ----
@@ -482,7 +569,7 @@ final class Binder {
         @Override
         public Optional<Node> resolve(Expr e) {
             if (e instanceof Expr.ColumnRef ref && ref.qualifier().isPresent()) {
-                Side side = sideNamed(ref.qualifier().get());
+                Side side = findSide(ref.qualifier().get()).orElseThrow();
                 int index = side.schema().indexOf(ref.name());
                 return Optional.of(new Nodes.Col(side.offset() + index, SqlType.ofColumn(side.schema(), index),
                         side.schema().isNullable(index)));
@@ -492,7 +579,7 @@ final class Binder {
 
         @Override
         public Node unknownColumn(Expr.ColumnRef ref) {
-            throw new QueryException("E102", "unknown column '" + ref.name() + "'");
+            throw notAColumn(ref.name(), sides, "", "unknown column '" + ref.name() + "'");
         }
 
         @Override
@@ -542,7 +629,7 @@ final class Binder {
         @Override
         public Node unknownColumn(Expr.ColumnRef ref) {
             if (ref.qualifier().isEmpty()) {
-                throw new QueryException("E102", "unknown column '" + ref.name() + "'");
+                throw notAColumn(ref.name(), sides, "", "unknown column '" + ref.name() + "'");
             }
             throw new QueryException("E106",
                     "column '" + ref.name() + "' is not a grouping key, so it cannot appear outside an aggregate");

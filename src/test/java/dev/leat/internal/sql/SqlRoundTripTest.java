@@ -31,6 +31,8 @@ class SqlRoundTripTest {
             "SELECT symbol, COUNT(*) AS n, window_start, window_end FROM trades GROUP BY symbol, SESSION(5s)",
             "SELECT t.symbol, t.price, q.bid FROM trades AS t JOIN quotes AS q ON t.symbol = q.symbol WITHIN 2s",
             "SELECT * FROM trades",
+            "SELECT venue.name, t.venue.address.city, \"venue.name\", t.\"a.b\".c, a.b * c.d FROM trades AS t",
+            "SELECT venue.*, price, t.venue.\"my address\".* FROM trades AS t WHERE venue.country = 'US'",
             "SELECT * FROM trades USE TIMESTAMP tradeTime",
             "SELECT a b, c AS d FROM trades t USE TIMESTAMP x WHERE a BETWEEN 1 AND 2 AND NOT b OR c;",
             "SELECT * FROM a USE TIMESTAMP t1 JOIN b y USE TIMESTAMP t2 ON a.k = y.k AND a.z > y.z WITHIN 500ms",
@@ -90,7 +92,7 @@ class SqlRoundTripTest {
         return switch (pick) {
             case 0 -> new Expr.IntegerLiteral(rnd.nextInt(1000));
             case 1 -> SqlParserTest.col("c" + rnd.nextInt(3));
-            case 2 -> SqlParserTest.col("t", "x");
+            case 2 -> rnd.nextBoolean() ? SqlParserTest.col("t", "x") : SqlParserTest.col("t", "r.s", "x");
             case 3 -> new Expr.StringLiteral(rnd.nextBoolean() ? "it's" : "s");
             case 4 -> new DurationLiteral(rnd.nextInt(50), DurationUnit.values()[rnd.nextInt(5)]);
             case 5, 6, 7 -> new Expr.Binary(

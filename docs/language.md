@@ -209,7 +209,7 @@ or symbol.
 query         = "SELECT" select_list "FROM" source [ "WHERE" expr ] [ "GROUP" "BY" group_list ] ;
 
 select_list   = "*" | select_item { "," select_item } ;
-select_item   = expr [ [ "AS" ] ident ] ;
+select_item   = expr [ [ "AS" ] ident ] | path "." "*" ;
 
 source        = table_ref [ "JOIN" table_ref "ON" expr "WITHIN" interval ] ;
 table_ref     = ident [ [ "AS" ] ident ] [ "USE" "TIMESTAMP" ident ] ;
@@ -232,7 +232,8 @@ multiplicative= unary { ( "*" | "/" | "%" ) unary } ;
 unary         = "-" unary | primary ;
 primary       = literal | column_ref | function_call | "(" expr ")" ;
 
-column_ref    = ident [ "." ident ] ;
+column_ref    = path ;
+path          = ident { "." ident } ;
 function_call = ident "(" [ "*" | expr { "," expr } ] ")" ;
 literal       = integer | decimal | string | "TRUE" | "FALSE" | "NULL" | interval ;
 interval      = integer_digits ( "ms" | "s" | "m" | "h" | "d" ) ;   (* one token, no space *)
@@ -244,9 +245,11 @@ Notes:
 - A `group_list` contains at most one `window`. The other items are grouping keys.
 - `*` in a select list means every column of the source, in schema order, without the event-time
   column added again. In a join, `*` lists the left stream's columns and then the right's.
+- A `path` is resolved as section 5.6 says. `path.*` lists the fields of a nested record.
 - `AS` before a table alias or column alias may be omitted.
 - `USE TIMESTAMP col` names the event-time column for that table reference. `col` is a column of
-  the stream, written unqualified. In a join, each side has its own.
+  the stream, written unqualified as a single `ident`, so a nested column is quoted:
+  `USE TIMESTAMP "meta.ts"`. In a join, each side has its own.
 - A table reference with no alias uses its stream name as its alias, so `FROM trades` allows both
   `price` and `trades.price`.
 - A statement may end with an optional `;`.
@@ -343,6 +346,29 @@ nullable behaves exactly as it always did.
 - **Division by zero** still fails the query, but a null operand is never divided by: only rows
   where both operands have values are computed.
 
+### 5.6 Column paths and nested records
+
+A record inside a stream's record is flattened into one column per field, named with the path. A
+stream made from `Trade(long ts, Venue venue, double price)`, where `Venue` is
+`(String name, String country)`, has the columns `ts`, `venue.name`, `venue.country` and `price`.
+
+A column reference is a path of one or more names: `price`, `venue.name`, `t.venue.name`.
+
+1. If there are several names and the first is the alias of a stream in the query, the rest is a
+   column of that stream. The alias wins over a record of the same name: write `t.venue.name`, or
+   quote the whole column name, to reach the record.
+2. Otherwise the whole path is a column, looked up in every stream of the query.
+
+- **Quoting.** A quoted name is one name, dots included, so `"venue.name"` and `venue.name` are the
+  same column.
+- **A record is not a value.** `SELECT venue`, `venue = ...`, `GROUP BY venue` and `COUNT(venue)` are
+  rejected with `E114`. Use its fields.
+- **`venue.*`** in a select list, or `t.venue.*`, stands for every column under that record, in
+  schema order, including those of records inside it. It takes no alias, and can be mixed with other
+  items. In a windowed query every column it lists must be a grouping key. It is for records only:
+  `t.*`, where `t` is a stream, is `E102`.
+- **Nulls.** If the record is null, all of its columns are.
+
 ## 6. Time and results
 
 ### 6.1 Event time of results
@@ -423,8 +449,8 @@ A query is accepted only if all of these hold. Each failure has an error code (s
 9. When the same stream appears twice in one `FROM`, the two references have different aliases.
 10. All streams in one query have the same tick unit.
 11. Output column names are unique, after `AS` aliases are applied. An unaliased expression gets the
-   generated name `col<N>`, where `N` is its position starting at 1; a bare column reference keeps
-   its own name.
+   generated name `col<N>`, where `N` is its position in the output starting at 1; a bare column reference keeps
+   its own name, without the alias: `t.venue.name` is named `venue.name`.
 
 ## 8. Errors
 
@@ -446,6 +472,7 @@ Errors are reported before the query starts, except runtime errors.
 | `E111` | The same alias is used for two table references in one query. |
 | `E112` | The streams in one query have different tick units. |
 | `E113` | A `NULL` has no type here, such as `SELECT NULL` or `COALESCE(NULL, NULL)`. |
+| `E114` | A name refers to a nested record, not a column. |
 | `E120` | A record given to `onRow(Class, ...)` or `onLateRow(Class, ...)` does not fit the columns: a component without a column, a column without a component, or types that differ. Raised when the handler is registered, not by the query text. |
 | `R201` | Runtime error, such as division by zero. The query stops and reports the error, or, with `onBadRow`, skips the row and reports it. Other queries carry on. |
 

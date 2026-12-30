@@ -172,7 +172,7 @@ long a checkpoint pauses the engine.
 - **Nulls work as in SQL.** Declare a column nullable (`Double` rather than `double`) and use
   `IS NULL` and `COALESCE`.
 - **Records inside records.** A field that is itself a record becomes columns named after the path,
-  such as `venue.name`.
+  such as `venue.name`, and queries use the same path: `WHERE venue.country = 'US'`.
 - **Built for volume.** Events travel in batches of typed arrays, one per column, not one object each.
 
 [docs/guide.md](docs/guide.md) explains each of these, with code.
@@ -219,8 +219,8 @@ The jar is written to `build/libs/`.
 - **[Benchmarks](docs/benchmarks.md)**: throughput and memory for typical queries, and how to rerun them.
 - **[QuickstartTest](src/test/java/dev/leat/QuickstartTest.java)**: the examples in these pages,
   run as tests so they cannot drift out of date.
-- **[Design notes](docs/checkpointing.md)**: how checkpoints work, and the
-  [plan for nested records](docs/nested-records.md). Each larger feature starts as a short design
+- **[Design notes](docs/checkpointing.md)**: how checkpoints work, and how
+  [nested records](docs/nested-records.md) become columns. Each larger feature starts as a short design
   document that is reviewed before the code.
 - **[Contributing](CONTRIBUTING.md)**: building, tests, and the one rule about Trill.
 
@@ -231,9 +231,6 @@ Not supported yet: outer joins, joins of more than two streams, subqueries, `HAV
 
 Contributions are welcome, from a bug report to a new operator. Some places to start:
 
-- **Nested records in SQL.** Records already flatten into columns such as `venue.name`. Writing
-  `venue.name` without quotes, and `SELECT *` expanding to those columns, is the planned next step.
-  The [design](docs/nested-records.md) lists the open questions.
 - **More of SQL.** `HAVING`, `CASE`, `DISTINCT`, `ORDER BY`, outer joins. The
   [language reference](docs/language.md) says what each rule is today.
 - **Benchmarks on other hardware.** The batch-size results suggest a smaller default than 1,024,

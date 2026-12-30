@@ -94,6 +94,14 @@ class SqlErrorTest {
     // ---- E001 ----
 
     @Test
+    void aRecordStarIsOnlyAWholeSelectItem() {
+        assertAt(reject("SELECT COUNT(venue.*) FROM t GROUP BY TUMBLE(1s)"), "E001", 1, 20);
+        assertAt(reject("SELECT venue.* AS v FROM t"), "E001", 1, 16);
+        assertAt(reject("SELECT a FROM t WHERE venue.* = 1"), "E001", 1, 29);
+        assertAt(reject("SELECT a, venue. FROM t"), "E001", 1, 18);
+    }
+
+    @Test
     void positionsAreLineAndColumn() {
         assertAt(reject("SELECT FROM t"), "E001", 1, 8);
         assertAt(reject("SELECT a\nFROM t\nWHERE"), "E001", 3, 6);
@@ -187,7 +195,7 @@ class SqlErrorTest {
         reject("SELECT f(a,) FROM t");
         reject("SELECT f(a FROM t");
         reject("SELECT t. FROM t");
-        reject("SELECT a.b.c FROM t");
+        reject("SELECT a..c FROM t");
         reject("SELECT a FROM t WHERE NOT");
     }
 

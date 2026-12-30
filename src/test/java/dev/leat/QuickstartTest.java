@@ -105,6 +105,28 @@ class QuickstartTest {
         assertEquals(List.of("quote at 1"), tooLate);
     }
 
+    record Venue(String name, String country) {}
+
+    record VenueTrade(long ts, Venue venue, double price) {}
+
+    /** The nested records example in the user guide. */
+    @Test
+    void guideNestedRecordsExample() {
+        List<String> lines = new ArrayList<>();
+        Engine engine = new Engine().register(
+                StreamDef.of("trades", VenueTrade.class, TickUnit.MILLISECONDS).withDefaultTimeColumn("ts"));
+        engine.query("SELECT venue.name, price FROM trades WHERE venue.country = 'US'")
+                .onRow(row -> lines.add(row.getString("venue.name") + " " + row.getDouble("price")));
+
+        RecordWriter<VenueTrade> writer = engine.writer("trades", VenueTrade.class);
+        writer.append(new VenueTrade(1000, new Venue("NYSE", "US"), 10.5));
+        writer.append(new VenueTrade(2000, new Venue("LSE", "UK"), 11.0));
+        writer.append(new VenueTrade(3000, null, 12.0));
+        engine.close();
+
+        assertEquals(List.of("NYSE 10.5"), lines);
+    }
+
     record NullableTrade(long ts, String symbol, Double price, int qty) {}
 
     /** The "Missing values" example in the user guide. */

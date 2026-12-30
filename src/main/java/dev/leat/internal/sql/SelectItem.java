@@ -20,12 +20,12 @@ import java.util.Objects;
 import java.util.Optional;
 
 /**
- * One entry of a select list.
+ * An expression in a select list, with its alias.
  *
  * @param expr the expression
  * @param alias the name given with {@code AS} (or without it), if any
  */
-public record SelectItem(Expr expr, Optional<String> alias) {
+public record SelectItem(Expr expr, Optional<String> alias) implements Projection.Item {
 
     /** Checks the parts are present. */
     public SelectItem {
@@ -36,9 +36,10 @@ public record SelectItem(Expr expr, Optional<String> alias) {
     /**
      * Returns the output column name by the rules of section 7 of the language document: the
      * alias if there is one, else the column's own name for a bare column reference, else the
-     * generated name {@code col<N>}.
+     * generated name {@code col<N>}. A reference to a nested column must have been resolved by the
+     * binder first, because the text alone does not say whether {@code a.b} starts with an alias.
      *
-     * @param position the 1-based position of this item in the select list
+     * @param position the 1-based position of this column in the output
      */
     public String outputName(int position) {
         if (alias.isPresent()) {

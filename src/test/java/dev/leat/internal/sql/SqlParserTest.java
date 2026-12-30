@@ -30,12 +30,8 @@ class SqlParserTest {
 
     // ---- helpers ----
 
-    static Expr.ColumnRef col(String name) {
-        return new Expr.ColumnRef(Optional.empty(), name);
-    }
-
-    static Expr.ColumnRef col(String qualifier, String name) {
-        return new Expr.ColumnRef(Optional.of(qualifier), name);
+    static Expr.ColumnRef col(String... path) {
+        return new Expr.ColumnRef(List.of(path));
     }
 
     static Expr.IntegerLiteral num(long v) {
@@ -69,7 +65,26 @@ class SqlParserTest {
     /** Parses {@code SELECT <text> FROM t GROUP BY TUMBLE(1s)} and returns the single select expression. */
     static Expr expr(String text) {
         Query q = Sql.parse("SELECT " + text + " FROM t GROUP BY TUMBLE(1s)");
-        return ((Projection.Items) q.projection()).items().get(0).expr();
+        return ((Projection.Items) q.projection()).items().get(0) instanceof SelectItem s ? s.expr() : null;
+    }
+
+    // ---- column paths ----
+
+    @Test
+    void aColumnPathCanHaveAnyNumberOfSegments() {
+        assertEquals(col("t", "venue", "address", "city"), expr("t.venue.address.city"));
+        assertEquals(col("venue.name"), expr("\"venue.name\""), "a quoted name is one segment");
+        assertEquals(bin(BinaryOp.MUL, col("a", "b"), col("c", "d")), expr("a.b * c.d"));
+    }
+
+    @Test
+    void aPathEndingInAStarListsARecord() {
+        assertEquals(
+                new Projection.Items(List.of(
+                        new Projection.RecordStar(List.of("venue")),
+                        item(col("price"), "p"),
+                        new Projection.RecordStar(List.of("t", "a b")))),
+                Sql.parse("SELECT venue.*, price AS p, t.\"a b\".* FROM t").projection());
     }
 
     // ---- the examples of section 2 ----
@@ -169,7 +184,8 @@ class SqlParserTest {
     @Test
     void outputNameInference() {
         Query q = Sql.parse("SELECT price, t.qty, price * qty, price * qty AS v, ABS(price) FROM trades t");
-        List<SelectItem> items = ((Projection.Items) q.projection()).items();
+        List<SelectItem> items = ((Projection.Items) q.projection()).items().stream()
+                .map(SelectItem.class::cast).toList();
         assertEquals("price", items.get(0).outputName(1));
         assertEquals("qty", items.get(1).outputName(2));
         assertEquals("col3", items.get(2).outputName(3));
